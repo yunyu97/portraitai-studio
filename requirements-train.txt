@@ -3,3 +3,5 @@ torch>=2.2
 torchvision>=0.17
 scikit-learn>=1.4
 gdown>=5.0
+remotezip>=0.12              # Phase 4: range-read FFHQ originals
+onnx>=1.15                   # Phase 4: export the retouch model

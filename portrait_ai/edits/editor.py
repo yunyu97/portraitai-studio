@@ -20,6 +20,8 @@ from ..anatomy import geometry
 from ..anatomy.decoder import AUDecoder, merge_with_rules
 from ..perception import FaceTracker, Segmenter
 from . import enhance, retouch as retouch_mod, warp
+from . import pro_retouch as pro_retouch_mod
+from . import roi
 from .masks import FaceMasks
 
 # Which muscles to add when intensifying an emotion. Primary AUs are the EMFACS
@@ -63,7 +65,8 @@ def _natural_sd() -> dict[str, float]:
 
 @dataclass
 class EditRecipe:
-    retouch: float = 0.0             # skin smoothing strength 0..1
+    retouch: float = 0.0             # skin smoothing strength 0..1 (rule-based, Phase 3)
+    pro_retouch: float = 0.0         # learned professional retouch 0..1 (Phase 4, needs models/retouch_unet.onnx)
     remove_dark_spots: bool = False  # also remove moles/freckles (off: they are identity features)
     keep_expression: float = 0.85    # protect the wrinkles of active muscles (0 = smooth everything)
     smile: float = 0.0               # -1..1, lip-corner pull (AU12); negative relaxes a smile
@@ -108,6 +111,8 @@ class PortraitEditor:
         self.decoder = AUDecoder.load("photo")
         self.aus = self._measure(self.face)
         self.masks = FaceMasks(rgb.shape, self.face, self.seg)
+        self._crop, self._crop_face, crop_seg, self._box = roi.crop_face(rgb, self.face, self.seg)
+        self._crop_masks = FaceMasks(self._crop.shape, self._crop_face, crop_seg)
         self._sd = _natural_sd()
 
     def _measure(self, face) -> dict[str, tuple[float, float]]:
@@ -117,23 +122,28 @@ class PortraitEditor:
         return aus
 
     def edit(self, r: EditRecipe, verify: bool = True) -> EditResult:
-        img = self.rgb
         report: dict = {"recipe": asdict(r)}
+        # all face edits run on a crop around the face (they are local), then are pasted back
+        img, face, masks = self._crop, self._crop_face, self._crop_masks
+        if r.pro_retouch > 0:
+            img, info = pro_retouch_mod.pro_retouch(img, masks, self.aus, r.pro_retouch, r.keep_expression)
+            report["pro_retouch"] = info
         if r.retouch > 0:
-            img, info = retouch_mod.retouch(img, self.masks, self.aus, r.retouch,
+            img, info = retouch_mod.retouch(img, masks, self.aus, r.retouch,
                                             remove_dark_spots=r.remove_dark_spots, keep_expression=r.keep_expression)
             report["retouch"] = info
         if r.teeth > 0:
-            img = enhance.whiten_teeth(img, self.masks, r.teeth)
+            img = enhance.whiten_teeth(img, masks, r.teeth)
         if r.eyes > 0:
             openness = 1.0 - max(self.face.blendshapes.get("eyeBlinkLeft", 0), self.face.blendshapes.get("eyeBlinkRight", 0))
-            img = enhance.enhance_eyes(img, self.masks, r.eyes, eye_openness=openness * 1.5)
+            img = enhance.enhance_eyes(img, masks, r.eyes, eye_openness=openness * 1.5)
         requested = warp.capped_amounts(r.au_amounts(), self.aus)
         report["au_requested"] = {k: round(v, 3) for k, v in requested.items()}
-        D = warp.au_displacements(self.face, requested)
+        D = warp.au_displacements(face, requested)
         if r.slim > 0:
-            D = D + warp.slim_displacements(self.face, r.slim)
-        img = warp.warp_image(img, self.face, D)
+            D = D + warp.slim_displacements(face, r.slim)
+        img = warp.warp_image(img, face, D)
+        img = roi.paste(self.rgb, img, self._box)
         if r.bg_blur > 0:
             img = enhance.blur_background(img, self.seg, r.bg_blur)
         if verify:

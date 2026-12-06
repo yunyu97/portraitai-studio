@@ -37,9 +37,26 @@ def main(argv=None):
     e.add_argument("--eyes", type=float, default=0.0, help="eye clarity 0..1")
     e.add_argument("--teeth", type=float, default=0.0, help="teeth whitening 0..1")
     e.add_argument("--bg-blur", type=float, default=0.0, help="background blur 0..1")
+    e.add_argument("--pro-retouch", type=float, default=0.0, help="learned professional retouch 0..1 (needs models/retouch_unet.onnx)")
+
+    v = sub.add_parser("edit-video", help="temporally consistent video edits (keeps the audio)")
+    v.add_argument("input")
+    v.add_argument("-o", "--out", default=None)
+    v.add_argument("--retouch", type=float, default=0.0)
+    v.add_argument("--smile", type=float, default=0.0)
+    v.add_argument("--posed", action="store_true")
+    v.add_argument("--au", action="append", default=[], metavar="AU=AMOUNT")
+    v.add_argument("--slim", type=float, default=0.0)
+    v.add_argument("--eyes", type=float, default=0.0)
+    v.add_argument("--teeth", type=float, default=0.0)
+    v.add_argument("--bg-blur", type=float, default=0.0)
+    v.add_argument("--pro-retouch", type=float, default=0.0, help="learned professional retouch 0..1 (needs models/retouch_unet.onnx)")
+    v.add_argument("--max-seconds", type=float, default=None)
     args = ap.parse_args(argv)
     if args.cmd == "edit":
         return run_edit(args)
+    if args.cmd == "edit-video":
+        return run_edit_video(args)
 
     from .analyze import VIDEO_EXT, analyze
     src = Path(args.input)
@@ -96,7 +113,8 @@ def run_edit(args):
                         keep_expression=0.0 if args.smooth_expression_lines else 0.85,
                         smile=args.smile, genuine=not args.posed, expression=expr,
                         intensify=args.intensify, intensify_amount=args.intensify_amount,
-                        slim=args.slim, eyes=args.eyes, teeth=args.teeth, bg_blur=args.bg_blur)
+                        slim=args.slim, eyes=args.eyes, teeth=args.teeth, bg_blur=args.bg_blur,
+                        pro_retouch=args.pro_retouch)
     ed = PortraitEditor(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
     res = ed.edit(recipe)
     out = Path(args.out) if args.out else Path("output") / f"{src.stem}_edited.png"
@@ -117,6 +135,23 @@ def run_edit(args):
         print(f"  retouch: {r.get('blemishes', 0)} spots removed, skin texture kept {r['texture_kept']:.0%}")
     if "outside_face_max_change" in v:
         print(f"  pixels outside the face changed by at most {v['outside_face_max_change']}")
+
+
+def run_edit_video(args):
+    from .edits.editor import EditRecipe
+    from .video import edit_video
+    expr = {k.strip().upper(): float(v) for k, v in (item.split("=") for item in args.au)}
+    recipe = EditRecipe(retouch=args.retouch, smile=args.smile, genuine=not args.posed, expression=expr,
+                        slim=args.slim, eyes=args.eyes, teeth=args.teeth, bg_blur=args.bg_blur,
+                        pro_retouch=args.pro_retouch)
+    src = Path(args.input)
+    out = Path(args.out) if args.out else Path("output") / f"{src.stem}_edited.mp4"
+    st = edit_video(src, out, recipe, max_seconds=args.max_seconds)
+    print(f"Wrote {out} ({st['seconds']} s, {st['processing_fps']} fps processing, audio "
+          f"{'copied' if st['audio_copied'] else 'NOT copied'})")
+    if st.get("flicker_ratio") is not None:
+        print(f"  flicker in face region: original {st['flicker_original']}, edited {st['flicker_edited']} "
+              f"(ratio {st['flicker_ratio']}; 1.0 = no added flicker)")
 
 
 if __name__ == "__main__":

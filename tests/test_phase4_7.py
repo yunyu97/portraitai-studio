@@ -1,0 +1,170 @@
+"""Tests for Phases 4-7: learned retouch, video, audio, layered document, timeline, app.
+
+Run:  python tests/test_phase4_7.py
+Tests needing data/models that are not present are skipped.
+"""
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+SKIP = "skip"
+CLIP = ROOT / "data" / "ravdess" / "videos" / "01-01-01-01-01-01-08.mp4"
+IMG = ROOT / "test_media" / "faces" / "neutral_a08.png"
+
+
+# ---------------------------------------------------------------- audio
+def _click_track(bpm=120.0, seconds=8.0, sr=22050):
+    y = np.zeros(int(seconds * sr), np.float32)
+    beat = 60 / bpm
+    for k in range(int(seconds / beat)):
+        i = int(k * beat * sr)
+        n = int(0.08 * sr)
+        t = np.arange(n) / sr
+        y[i:i + n] += np.sin(2 * np.pi * 60 * t) * np.exp(-t / 0.02)                  # kick on the beat
+        j = int((k + 0.5) * beat * sr)
+        y[j:j + n // 4] += 0.6 * np.random.default_rng(k).standard_normal(len(y[j:j + n // 4]))  # off-beat hat
+    return y, sr
+
+
+def test_beats_land_on_the_beat_not_the_offbeat():
+    from portrait_ai import audio
+    y, sr = _click_track()
+    tempo, beats = audio.track_beats(y, sr)
+    assert abs(tempo - 120) / 120 < 0.04, tempo
+    true = np.arange(0, 8, 0.5)
+    on = np.mean([np.min(np.abs(true - b)) < 0.07 for b in beats])
+    assert on > 0.8, on
+
+
+def test_snap_to_beats():
+    from portrait_ai import audio
+    assert audio.snap_to_beats([1.1, 2.9, 5.0], [1.0, 2.0, 3.0, 4.0], 0.25) == [1.0, 3.0, 5.0]
+
+
+def test_normalize_hits_target_and_ceiling():
+    from portrait_ai import audio
+    y, sr = _click_track(seconds=6)
+    out = audio.normalize(y * 0.05, sr, -16.0, -1.0)
+    assert abs(audio.loudness_lufs(out, sr) + 16.0) < 1.0
+    assert np.abs(out).max() <= 10 ** (-1 / 20) + 1e-4
+
+
+def test_duck_lowers_music_only_while_voice_is_active():
+    from portrait_ai import audio
+    sr = 22050
+    music = np.full(sr * 4, 0.5, np.float32)
+    voice = np.zeros(sr * 4, np.float32)
+    voice[sr:2 * sr] = 0.3 * np.random.default_rng(0).standard_normal(sr)     # speech in second 1-2
+    d = audio.duck(music, voice, sr, -12.0)
+    assert d[int(1.7 * sr)] < 0.5 * 10 ** (-9 / 20)                          # ducked by > 9 dB mid-speech
+    assert d[int(3.8 * sr)] > 0.45                                            # recovered after release
+
+
+# ---------------------------------------------------------------- document / layers
+def test_document_blend_opacity_undo_and_roundtrip():
+    from portrait_ai.app.document import Document, Layer
+    d = Document(4, 4)
+    base = d.add(Layer.from_rgb("base", np.full((4, 4, 3), 100, np.uint8)))
+    white = d.add(Layer.from_rgb("white", np.full((4, 4, 3), 255, np.uint8), blend="multiply"))
+    assert np.array_equal(d.composite(), np.full((4, 4, 3), 100, np.uint8))  # multiply by white = identity
+    d.snapshot()
+    white.blend, white.opacity = "normal", 0.5
+    assert abs(int(d.composite()[0, 0, 0]) - 178) <= 1                       # 100*0.5 + 255*0.5
+    white.mask = np.zeros((4, 4), np.float32)
+    assert d.composite()[0, 0, 0] == 100                                      # masked out
+    assert d.undo() and len(d.layers) == 2
+    with tempfile.TemporaryDirectory() as tmp:
+        d.save(Path(tmp) / "p.pai")
+        d2 = Document.load(Path(tmp) / "p.pai")
+        assert np.array_equal(d2.composite(), d.composite())
+    d.move(base.id, +1)
+    assert d.layers[-1].id == base.id
+
+
+# ---------------------------------------------------------------- video
+def test_flicker_metric():
+    from portrait_ai.video import flicker
+    still = [np.full((20, 20, 3), 100, np.uint8)] * 5
+    noisy = [np.full((20, 20, 3), 100 + (i % 2) * 10, np.uint8) for i in range(5)]
+    m = [np.ones((20, 20), np.float32)] * 5
+    assert flicker(still, m) == 0 and flicker(noisy, m) == 10
+
+
+def test_edit_video_keeps_audio_and_adds_no_flicker():
+    if not CLIP.exists():
+        return SKIP
+    from portrait_ai.edits.editor import EditRecipe
+    from portrait_ai.video import edit_video
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "o.mp4"
+        st = edit_video(CLIP, out, EditRecipe(retouch=0.5, smile=0.3), max_seconds=1.0, progress=None)
+        assert out.exists() and st["audio_copied"]
+        assert st["flicker_ratio"] < 1.15, st
+
+
+# ---------------------------------------------------------------- timeline
+def test_timeline_render_and_beat_snap():
+    if not CLIP.exists():
+        return SKIP
+    from portrait_ai import audio
+    from portrait_ai.app.timeline import Clip, Timeline, probe
+    with tempfile.TemporaryDirectory() as tmp:
+        y, sr = _click_track(seconds=8)
+        music = Path(tmp) / "m.wav"
+        audio.save(music, y, sr)
+        tl = Timeline(width=640, height=360, clips=[Clip(str(CLIP), 0.2, 1.1), Clip(str(CLIP), 1.5, 2.4)], music=str(music))
+        cuts = tl.snap_cuts_to_beats()
+        assert min(abs(cuts[0] - b) for b in np.arange(0, 8, 0.5)) < 0.08
+        info = tl.render(Path(tmp) / "t.mp4", progress=lambda m: None)
+        p = probe(Path(tmp) / "t.mp4")
+        assert (p["width"], p["height"]) == (640, 360) and abs(p["duration"] - sum(c.duration for c in tl.clips)) < 0.3
+
+
+# ---------------------------------------------------------------- learned retouch
+def test_pro_retouch_changes_only_the_face():
+    from portrait_ai.edits import pro_retouch
+    if not pro_retouch.available() or not IMG.exists():
+        return SKIP
+    from portrait_ai.edits.masks import FaceMasks
+    from portrait_ai.perception import FaceTracker
+    rgb = cv2.cvtColor(cv2.imread(str(IMG)), cv2.COLOR_BGR2RGB)
+    face = FaceTracker()(rgb)[0]
+    m = FaceMasks(rgb.shape, face, None)
+    out, info = pro_retouch.pro_retouch(rgb, m, None, 1.0)
+    assert info["applied"]
+    outside = m.skin() == 0
+    assert np.array_equal(out[outside], rgb[outside])
+
+
+# ---------------------------------------------------------------- app
+def test_app_applies_ai_edit_as_new_layer():
+    if not IMG.exists():
+        return SKIP
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from portrait_ai.app.main_window import MainWindow
+    w = MainWindow()
+    w.photo.open_image(str(IMG))
+    w.photo.ai["smile"].setValue(40)
+    w.photo.apply_ai()
+    t = time.time()
+    while time.time() - t < 120 and len(w.photo.doc.layers) == 1:
+        app.processEvents(); time.sleep(0.05)
+    assert [l.name for l in w.photo.doc.layers][-1].startswith("AI: smile")
+    assert "AU12" in w.photo.doc.layers[-1].meta["report"]
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            t = time.time()
+            print("skip" if fn() == SKIP else "pass", name, f"({time.time() - t:.0f}s)", flush=True)

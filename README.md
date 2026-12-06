@@ -15,10 +15,10 @@ can change faces the way real muscles would. See [docs/ANATOMY.md](docs/ANATOMY.
 | 1 | Perception: 478 face landmarks, 52 blendshapes, head pose, body pose, 6-class segmentation; `analyze` command | done |
 | 2 | Anatomy model: learned AU decoder + rules → muscles → emotion; timing statistics | done: AU agreement r 0.45 → 0.64, emotion 28% → 54% on unseen actors ([results](docs/PHASE2_RESULTS.md)) |
 | 3 | Anatomy-aware photo edits: retouch that keeps expression lines, muscle-driven expression edits, slimming, eyes, teeth, background blur, self-verification | done ([results](docs/PHASE3_RESULTS.md)) |
-| 4 | Learning from expert before/after examples | planned |
-| 5 | Video temporal consistency | planned |
-| 6 | Music/audio tools | planned |
-| 7 | Editing app with layers | planned |
+| 4 | Retouching learned from 2,700 professional before/after pairs (FFHQR) | done: +3.1 dB closer to the professional on the pixels they edited; the hand-made retouch never beats doing nothing ([results](docs/PHASE4_RESULTS.md)) |
+| 5 | Video editing with temporal consistency, audio kept | done: no added flicker (ratio 0.85-0.89), ~1.8 fps at 720p ([results](docs/PHASE5_RESULTS.md)) |
+| 6 | Music/audio tools: beats, tempo, key, loudness, denoise, ducking, stem separation | done ([results](docs/PHASE6_RESULTS.md)) |
+| 7 | PortraitAI Studio: layered photo editor + video timeline with the AI built in | done ([user guide](docs/APP.md)) |
 
 ## Setup (Windows)
 
@@ -30,6 +30,22 @@ python -m uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 ```
 
 ## Use
+
+Start the app (photo layers + video timeline, AI built in; see [docs/APP.md](docs/APP.md)):
+
+```powershell
+.venv\Scripts\python.exe -m portrait_ai.app
+```
+
+The learned retouch needs `models/retouch_unet.onnx`, which is not committed: train it
+(Phase 4 in [docs/DATA.md](docs/DATA.md)) or copy it from a machine that has it. Everything
+else works without it.
+
+Edit a video (temporal smoothing, original audio kept):
+
+```powershell
+.venv\Scripts\python.exe -m portrait_ai edit-video clip.mp4 --retouch 0.5 --smile 0.3 --pro-retouch 0.8
+```
 
 ```powershell
 .venv\Scripts\python.exe -m portrait_ai analyze photo.jpg
@@ -52,6 +68,7 @@ Edit a photo (each edit is checked by re-measuring the result):
 | `--au AUx=amt` | contract (or relax) one muscle: AU1, AU2, AU4, AU5, AU6, AU10, AU12, AU15, AU17, AU20 |
 | `--intensify` | add the muscles an emotion recruits when it gets stronger (from the Phase 2 measurements) |
 | `--slim`, `--eyes`, `--teeth`, `--bg-blur` | jaw narrowing, eye clarity, whitening, portrait-mode blur |
+| `--pro-retouch` | the Phase 4 learned retouch, applied inside the skin mask; expression lines protected |
 
 Writes `<name>_edited.png`, a before/after `_compare.jpg` and a `_report.json` with the
 verification: for each muscle asked, how far its anatomical distance moved (in SD of natural
@@ -91,22 +108,31 @@ portrait_ai/
                 geometry.py                    pose-free anatomical distances (37 features)
                 decoder.py                     learned AU decoder (numpy runtime)
   teacher/      libreface.py                   AU teacher used to label training data
-  edits/        masks.py                       skin/eyes/teeth masks + muscle wrinkle zones
+  edits/        roi.py                         face crop / paste (edits run on the crop)
+                pro_retouch.py                 learned retouch (ONNX), face-aligned, skin only
+                masks.py                       skin/eyes/teeth masks + muscle wrinkle zones
                 retouch.py                     anatomy-aware frequency-separation retouch
                 warp.py                        muscle pulls (insertion -> origin), thin-plate warp
                 enhance.py                     eyes, teeth, background blur
                 editor.py                      PortraitEditor: recipe -> edit -> verification
   temporal.py                                  One Euro filter, onset/apex/offset events
+  video.py                                     edit_video: smoothed per-frame edits, flicker metric, audio mux
+  audio.py                                     beats, key, LUFS, normalise, denoise, duck, mix, Demucs stems
+  app/          document.py                    layers, blend modes, masks, adjustments, undo, .pai projects
+                timeline.py                    clips, beat-snapped cuts, ffmpeg render with ducked music
+                main_window.py                 PySide6 app: Photo and Video tabs
   viz/overlay.py                               muscle heatmap and info panel
   analyze.py, __main__.py                      pipeline and CLI
 scripts/        benchmark, download_models, landmark_map, check_mirror, check_sidedness,
-                prepare_ravdess, build_dataset, train_decoder, timing_stats, edit_eval
-tests/          test_anatomy.py, test_decoder.py, test_edits.py (run each with python)
-docs/           ANATOMY.md, PHASE2_RESULTS.md, PHASE3_RESULTS.md, TIMING.md, DATA.md
+                prepare_ravdess, build_dataset, train_decoder, timing_stats, edit_eval,
+                fetch_ffhqr, train_retouch, audio_eval
+tests/          test_anatomy.py, test_decoder.py, test_edits.py, test_phase4_7.py (run each with python)
+docs/           ANATOMY.md, PHASE2-6_RESULTS.md, TIMING.md, DATA.md, APP.md
 ```
 
 ## Licences
 
 The perception models are Google MediaPipe (Apache-2.0). The learned decoder is derived
-from LibreFace (USC Research License) and RAVDESS (CC BY-NC-SA 4.0), so it is for
+from LibreFace (USC Research License) and RAVDESS (CC BY-NC-SA 4.0), and the learned retouch
+from FFHQR/FFHQ (non-commercial), so they are for
 **non-commercial** use. Details in [docs/DATA.md](docs/DATA.md).

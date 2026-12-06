@@ -76,7 +76,10 @@ def retouch(rgb: np.ndarray, masks: FaceMasks, aus: dict | None = None, strength
     fine, mid, low = img - g1, g1 - g2, g2
     # even the tone a little, without crossing strong edges (nose, jaw shadows)
     d = max(5, int(0.12 * io) | 1)
-    low_s = cv2.bilateralFilter(low, d, 12, d / 2)
+    if hasattr(cv2, "ximgproc"):     # guided filter: edge-preserving like bilateral, but O(N)
+        low_s = cv2.ximgproc.guidedFilter(low, low, d // 2, 12.0 ** 2)
+    else:
+        low_s = cv2.bilateralFilter(low, d, 12, d / 2)
 
     keep = masks.expression_keep(aus or {}, keep_expression) if aus else np.zeros(img.shape[:2], np.float32)
     skin = masks.skin()
