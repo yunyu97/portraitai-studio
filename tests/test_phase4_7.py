@@ -237,6 +237,44 @@ def test_app_edits_each_photo_layer_separately_and_crops():
     assert (doc.width, doc.height) == (600, 400)
 
 
+def test_video_player_plays_trim_and_timeline():
+    a, b = ROOT / "output" / "video_test.mp4", ROOT / "test_media" / "synthetic_pan.mp4"
+    if not (a.exists() and b.exists()):
+        return SKIP
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from portrait_ai.app.main_window import MainWindow
+
+    def wait(sec, cond=lambda: False):
+        t = time.time()
+        while time.time() - t < sec and not cond():
+            app.processEvents(); time.sleep(0.01)
+    w = MainWindow()
+    v = w.video
+    v.add_clips([str(a), str(b)])
+    v.tl.clips[0].in_s, v.tl.clips[0].out_s = 1.0, 2.0
+    v._select_clip(0); v._load_player()
+    frames = [0]
+    v.player.video.videoSink().videoFrameChanged.connect(lambda f: frames.__setitem__(0, frames[0] + 1))
+    wait(2)
+    assert abs(v.player.player.position() - 1000) < 100            # paused on the In point
+    v.player.play(); t0 = time.time()
+    wait(5, lambda: v.player._ended)
+    assert v.player._ended and 0.7 < time.time() - t0 < 2.5          # stopped at the Out point
+    assert abs(v.player.player.position() - 2000) < 150 and frames[0] > 15
+    v.play_mode.setCurrentIndex(1); wait(1.5)                         # whole timeline: 1 s + 4 s
+    v.player.play(); t0 = time.time(); order = []
+    while time.time() - t0 < 10 and not v.player._ended:
+        app.processEvents(); time.sleep(0.01)
+        if not order or order[-1] != v.player.idx:
+            order.append(v.player.idx)
+    assert order == [0, 1] and v.player._ended and 4 < time.time() - t0 < 7.5
+    v.player.seek(0.5); wait(1)
+    v._mark("out")                                                    # Set Out at the playhead
+    assert abs(v.tl.clips[0].out_s - 1.5) < 0.1
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

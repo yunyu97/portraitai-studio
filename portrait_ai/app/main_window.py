@@ -12,7 +12,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PySide6.QtCore import QObject, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal, Slot
-from PySide6.QtGui import QAction, QColor, QIcon, QImage, QKeySequence, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QImage, QKeySequence, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView, QGroupBox, QHBoxLayout,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from .document import BLEND_MODES, Adjustments, Document, Layer
+from .player import Player, Segment
 from .timeline import Clip, Timeline, probe
 
 
@@ -797,10 +798,23 @@ class VideoTab(QWidget):
         super().__init__()
         self.pool, self.photo = pool, photo
         self.tl = Timeline()
-        self.preview = Canvas()
-        self.scrub = slider(0, 1000, 0); self.scrub.valueChanged.connect(self._show_frame)
+        self.last_render: str | None = None
+        self.player = Player()
+        self.play_mode = QComboBox()
+        self.play_mode.addItems(["Selected clip (In to Out)", "Whole timeline, with music", "Rendered video"])
+        self.play_mode.model().item(2).setEnabled(False)
+        self.play_mode.currentIndexChanged.connect(lambda _: self._load_player())
+        set_in = QPushButton("Set In here"); set_in.clicked.connect(lambda: self._mark("in"))
+        set_out = QPushButton("Set Out here"); set_out.clicked.connect(lambda: self._mark("out"))
+        for b, tip in ((set_in, "Trim the clip so it starts at the playhead"),
+                       (set_out, "Trim the clip so it ends at the playhead")):
+            b.setToolTip(tip)
+        prow = QHBoxLayout()
+        prow.addWidget(QLabel("Play")); prow.addWidget(self.play_mode, 1); prow.addWidget(set_in); prow.addWidget(set_out)
         left = QWidget(); lv = QVBoxLayout(left); lv.setContentsMargins(0, 0, 0, 0)
-        lv.addWidget(self.preview); lv.addWidget(self.scrub)
+        lv.addLayout(prow); lv.addWidget(self.player, 1)
+        sc = QShortcut(QKeySequence(Qt.Key_Space), self, context=Qt.WidgetWithChildrenShortcut)
+        sc.activated.connect(self.player.toggle)
 
         self.clips = QListWidget(); self.clips.currentRowChanged.connect(self._select_clip)
         cb = QHBoxLayout()
@@ -825,6 +839,7 @@ class VideoTab(QWidget):
                          ("Snap cuts to beats", self.snap), ("Separate stems", self.stems)):
             b = QPushButton(text); b.clicked.connect(fn); mb.addWidget(b)
         self.music_level, self.duck = slider(-30, 0, -8), slider(-30, 0, -12)
+        self.music_level.valueChanged.connect(lambda v: self.player.set_music_gain(10 ** (v / 20)))
         mf = QFormLayout(); mf.addRow("Music level (dB)", self.music_level); mf.addRow("Duck under speech (dB)", self.duck)
         mv.addWidget(self.music_label); mv.addLayout(mb); mv.addLayout(mf)
 
@@ -843,6 +858,7 @@ class VideoTab(QWidget):
         for p in paths:
             self.tl.clips.append(Clip(p, 0.0, round(probe(p)["duration"], 2)))
         self._refresh()
+        self._load_player()
 
     def _refresh(self):
         row = self.clips.currentRow()
@@ -860,34 +876,71 @@ class VideoTab(QWidget):
     def _select_clip(self, _):
         c = self._clip()
         if c:
-            self.in_s.setValue(c.in_s); self.out_s.setValue(c.out_s or 0); self._show_frame()
+            self.in_s.blockSignals(True); self.out_s.blockSignals(True)
+            self.in_s.setValue(c.in_s); self.out_s.setValue(c.out_s or 0)
+            self.in_s.blockSignals(False); self.out_s.blockSignals(False)
+            if self.play_mode.currentIndex() == 0:
+                self._load_player()
 
     def _trim_changed(self):
         c = self._clip()
-        if c:
+        if c and (abs(c.in_s - self.in_s.value()) > 1e-6 or abs((c.out_s or 0) - self.out_s.value()) > 1e-6):
             c.in_s, c.out_s = self.in_s.value(), max(self.out_s.value(), self.in_s.value() + 0.1)
             self._refresh()
+            self._load_player()
 
-    def _show_frame(self, *_):
-        c = self._clip()
-        if not c:
+    # ---- playback ----
+    def _load_player(self):
+        """Give the player what the Play menu asks for: the selected clip, the whole timeline or the render."""
+        mode = self.play_mode.currentIndex()
+        if mode == 2 and self.last_render:
+            self.player.set_segments([Segment(self.last_render, 0.0, probe(self.last_render)["duration"])],
+                                     label=f"Rendered: {Path(self.last_render).name} (AI edits and mixed audio included)")
+        elif mode == 1:
+            segs = [Segment(c.path, c.in_s, c.in_s + c.duration) for c in self.tl.clips]
+            self.player.set_segments(segs, music=self.tl.music, music_gain=10 ** (self.music_level.value() / 20),
+                                     label="Timeline preview: original clips in order" +
+                                           (", with music (ducking and AI edits appear in the render)" if self.tl.music
+                                            else " (AI edits appear in the render)"))
+        else:
+            c = self._clip()
+            segs = [Segment(c.path, c.in_s, c.in_s + c.duration)] if c else []
+            self.player.set_segments(segs, label=f"{Path(c.path).name}: {c.in_s:.2f}-{c.in_s + c.duration:.2f} s"
+                                     + ("  [AI edit applied when rendering]" if c and c.recipe else "") if c else "")
+
+    def _mark(self, which: str):
+        """Set the clip's In or Out point to the playhead."""
+        mode = self.play_mode.currentIndex()
+        if mode == 2 or not self.player.segments:
+            self.status.emit("Set In/Out works while playing a clip or the timeline")
             return
-        t = c.in_s + (self.scrub.value() / 1000) * c.duration
-        cap = cv2.VideoCapture(c.path); cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
-        ok, f = cap.read(); cap.release()
-        if ok:
-            self.preview.show_rgb(cv2.cvtColor(f, cv2.COLOR_BGR2RGB), fit=True)
+        i, t = self.player.source_position()
+        row = self.clips.currentRow() if mode == 0 else i
+        if not 0 <= row < len(self.tl.clips):
+            return
+        c = self.tl.clips[row]
+        end = c.in_s + c.duration
+        if which == "in":
+            c.in_s = round(min(t, end - 0.1), 2)
+        else:
+            c.out_s = round(max(t, c.in_s + 0.1), 2)
+        self.clips.setCurrentRow(row)
+        self._refresh()
+        self._select_clip(row)
+        self._load_player()
+        self.status.emit(f"{Path(c.path).name}: {which.capitalize()} set to {t:.2f} s")
 
     def _move(self, d):
         r = self.clips.currentRow()
         j = r + d
         if 0 <= r < len(self.tl.clips) and 0 <= j < len(self.tl.clips):
             self.tl.clips.insert(j, self.tl.clips.pop(r)); self._refresh(); self.clips.setCurrentRow(j)
+            self._load_player()
 
     def _remove(self):
         r = self.clips.currentRow()
         if 0 <= r < len(self.tl.clips):
-            self.tl.clips.pop(r); self._refresh()
+            self.tl.clips.pop(r); self._refresh(); self._load_player()
 
     def _set_recipe(self):
         c = self._clip()
@@ -905,6 +958,8 @@ class VideoTab(QWidget):
         p, _ = QFileDialog.getOpenFileName(self, "Choose music", "", "Audio (*.mp3 *.wav *.flac *.m4a *.ogg)")
         if p:
             self.tl.music = p; self.music_label.setText(Path(p).name)
+            if self.play_mode.currentIndex() == 1:
+                self._load_player()
 
     def analyze_music(self):
         if not self.tl.music:
@@ -923,7 +978,8 @@ class VideoTab(QWidget):
             self.log.appendPlainText("Snapping needs music and at least two clips.")
             return
         self._run(lambda p: self.tl.snap_cuts_to_beats(),
-                  lambda cuts: (self._refresh(), self.log.appendPlainText(f"Cuts moved onto beats at {np.round(cuts, 2).tolist()} s")),
+                  lambda cuts: (self._refresh(), self._load_player(),
+                                self.log.appendPlainText(f"Cuts moved onto beats at {np.round(cuts, 2).tolist()} s")),
                   "Snapping cuts to beats...")
 
     def stems(self):
@@ -949,8 +1005,17 @@ class VideoTab(QWidget):
             if not out:
                 return
         self.tl.music_level_db, self.tl.duck_db = self.music_level.value(), self.duck.value()
-        self._run(lambda progress: self.tl.render(out, progress=progress),
-                  lambda info: self.log.appendPlainText(f"Rendered: {json.dumps(info)}"), "Rendering...")
+        self.player.pause()
+
+        def done(info):
+            self.log.appendPlainText(f"Rendered: {json.dumps(info)}")
+            self.last_render = str(out)
+            self.play_mode.model().item(2).setEnabled(True)
+            if self.play_mode.currentIndex() == 2:
+                self._load_player()
+            else:
+                self.play_mode.setCurrentIndex(2)        # show the result, ready to play
+        self._run(lambda progress: self.tl.render(out, progress=progress), done, "Rendering...")
 
     def _run(self, fn, on_done, msg):
         self.render_btn.setEnabled(False)

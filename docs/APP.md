@@ -46,13 +46,17 @@ the composite as JPG/PNG. Ctrl+Z undoes layer operations, moves and crops.
 
 | Area | What it does |
 |---|---|
-| Clips | **Add clips** (mp4/mov/avi/mkv/webm), reorder, set **In/Out** trim points; the scrub bar previews frames. |
+| Player | **Play** menu: **Selected clip** (plays from its In to its Out point), **Whole timeline, with music** (all clips in order, music underneath at the music level), or **Rendered video** (the finished file, with AI edits and mixed audio; it opens automatically after a render). **Play/Pause** (Space), **Stop**, **Loop**, a seek bar, time display and volume. **Set In here** / **Set Out here** trim the clip under the playhead. |
+| Clips | **Add clips** (mp4/mov/avi/mkv/webm), reorder, type **In/Out** trim points or set them from the player. |
 | AI per clip | **Use the Photo tab's AI settings for this clip** stores the current recipe on the clip (shown as `[AI]`). Rendering applies it with temporal smoothing. |
 | Music | **Choose music**. **Analyze** shows tempo, beats, key candidates and loudness. **Snap cuts to beats** trims the clip ends so each cut lands on a beat. **Separate stems** writes vocals/drums/bass/other WAVs next to the song. |
 | Levels | Music level, and how far the music ducks while someone speaks. |
 | Render | Writes an MP4: clips conformed to 1280x720 at 30 fps, AI edits applied, clip sound plus ducked music, normalised to -16 LUFS. |
 
 ## Limits (honest list)
+
+- The clip and timeline previews play the original clips: AI edits, ducking and the
+  1280x720 conform appear in the render. Play the render to see the final result.
 
 - Everything runs on the CPU. After the face is analysed, a photo AI edit takes 0.2-0.4 s.
   Video AI editing at 1280x720 runs at about 1.8 frames per second (about 1 with Pro retouch
