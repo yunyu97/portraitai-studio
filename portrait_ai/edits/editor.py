@@ -108,10 +108,11 @@ def _pick(faces, target=None):
 
 class PortraitEditor:
     """Edits ONE face (the largest, or the one nearest `target`). GroupEditor handles several."""
-    def __init__(self, rgb: np.ndarray, target: tuple[float, float] | None = None):
+    def __init__(self, rgb: np.ndarray, target: tuple[float, float] | None = None, strict: bool = False):
         self.rgb = rgb
         self.tracker = FaceTracker(num_faces=4)
-        faces = self.tracker.find(rgb)
+        # strict: only the normal-confidence pass (used on close-up crops, to reject false faces)
+        faces = self.tracker(rgb) if strict else self.tracker.find(rgb)
         if not faces:
             raise ValueError("No face found in this image")
         self.face = _pick(faces, target)
@@ -240,8 +241,8 @@ class GroupEditor:
             crop = np.ascontiguousarray(rgb[box[0]:box[1], box[2]:box[3]])
             centre = (P[1, 0] - box[2], P[1, 1] - box[0])
             try:
-                self.parts.append((box, PortraitEditor(crop, target=centre)))
-            except ValueError:                        # seen in the overview but not up close: skip
+                self.parts.append((box, PortraitEditor(crop, target=centre, strict=True)))
+            except ValueError:                        # not confirmed up close (e.g. a face-like pattern): skip
                 continue
         if not self.parts:
             raise ValueError("No face found in this image")
