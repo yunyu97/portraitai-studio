@@ -8,10 +8,19 @@
 
 | Area | What it does |
 |---|---|
-| Canvas | Mouse wheel zooms, drag pans. **Hold to compare** shows the original bottom layer. |
-| Layers | The top of the list is the top layer. Tick boxes toggle visibility. Use **Add image** (e.g. a texture or second photo), **Duplicate**, **Delete**, **Up/Down**, plus opacity and blend mode (normal, multiply, screen, overlay, soft light, darken, lighten). |
+| Tools (above the canvas) | **Pan / zoom** (H): drag to scroll, mouse wheel to zoom. **Move layer** (V): drag the selected photo. **Crop** (C): drag a rectangle; drag inside it to move it. **Fit view** shows the whole image. **Hold to compare** shows the bottom layer. |
+| Layers | The top of the list is the top layer, with thumbnails. Tick boxes toggle visibility. **Add photos** places one or more photos as their own layers, fitted inside the canvas without stretching. Also **Duplicate**, **Delete**, **Up/Down**, plus opacity and blend mode (normal, multiply, screen, overlay, soft light, darken, lighten). |
+| Position and size | For the selected photo layer: X/Y position, size in %, **Fit canvas**, **Fill canvas**, **100 %**. Each photo keeps its full resolution, so shrinking and enlarging again loses nothing. |
+| Crop | Pick an aspect ratio (free, same as canvas, same as selected photo, 1:1, 4:5, 2:3, 3:2, 9:16, 16:9), drag the rectangle, then **Apply crop**. It crops the whole image (every layer) or, with **Crop only the selected layer** ticked, just that photo while the canvas keeps its size. **Select all** starts from the largest rectangle of that shape. Ctrl+Z undoes a crop. |
 | Adjust selected layer | Non-destructive brightness, contrast, saturation, temperature, sharpen and blur for one layer. |
-| AI | Set the sliders, then **Apply AI edit**. The AI works on everything up to and including the selected layer, and adds the result as a **new layer** above it. Hide it, lower its opacity or delete it to undo. **Analyze face** lists emotions, smile genuineness and the active muscles. |
+| AI | Choose what the AI edits: **Selected layer only** (default: each photo is edited on its own, at its full resolution, whatever is above or below it) or **Everything visible up to the selected layer** (the merged image). Set the sliders, then **Apply AI edit**. The result is a **new layer** above the source. Hide it, lower its opacity or delete it to undo. An AI layer made from a photo moves, resizes and crops together with that photo. **Analyze face** lists emotions, smile genuineness and the active muscles. |
+
+Several photos in one picture (collage):
+1. **File > New canvas** (Ctrl+N), for example 1920x1080; or open one photo as the base.
+2. **Add photos** (Ctrl+Shift+O), selecting several at once if you like.
+3. Select a photo in the list, then place it with **Move layer** or the Position and size box.
+4. With that photo selected, set the AI sliders and **Apply AI edit**. Repeat for each photo with different settings.
+5. **Crop** to the final framing and **File > Export image**.
 
 AI sliders:
 - **Skin retouch**: rule-based frequency separation. It keeps pores, and keeps the
@@ -29,8 +38,9 @@ After each AI edit the panel shows the **verification**: for every muscle asked,
 its anatomical distance moved (in SD of natural variation), whether the face tracker also
 reads it, which other muscles drifted, and whether anything outside the face changed.
 
-File menu: open image, save/open project (`project.pai` folder: one PNG per layer plus
-JSON), and export the composite as JPG/PNG. Ctrl+Z undoes layer operations.
+File menu: open image, new canvas, add photos as layers, save/open project (`project.pai`
+folder: one PNG per layer, each photo's full-resolution original, plus JSON), and export
+the composite as JPG/PNG. Ctrl+Z undoes layer operations, moves and crops.
 
 ## Video tab
 

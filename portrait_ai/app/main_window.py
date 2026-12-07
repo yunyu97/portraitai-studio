@@ -11,13 +11,13 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal, Slot
-from PySide6.QtGui import QAction, QImage, QKeySequence, QPixmap
+from PySide6.QtCore import QObject, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtGui import QAction, QColor, QIcon, QImage, QKeySequence, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGraphicsPixmapItem,
-    QGraphicsScene, QGraphicsView, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSplitter, QStatusBar,
-    QTabWidget, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView, QGroupBox, QHBoxLayout,
+    QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+    QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QStatusBar, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .document import BLEND_MODES, Adjustments, Document, Layer
@@ -67,25 +67,88 @@ def slider(lo=-100, hi=100, val=0) -> QSlider:
 
 # ------------------------------------------------------------------ canvas
 class Canvas(QGraphicsView):
+    """Image view. Tools: 'pan' (drag scrolls, wheel zooms), 'move' and 'crop' (drags are
+    reported in image pixel coordinates through pressed / dragged / released)."""
+    pressed = Signal(float, float)
+    dragged = Signal(float, float)
+    released = Signal(float, float)
+
     def __init__(self):
         super().__init__()
         self.scene_ = QGraphicsScene(self)
         self.setScene(self.scene_)
         self.item = QGraphicsPixmapItem()
         self.scene_.addItem(self.item)
-        self.setDragMode(QGraphicsView.ScrollHandDrag)
+        self.outline = self._rect_item(QColor(0, 200, 255), None)
+        self.crop_rect = self._rect_item(QColor(255, 210, 0), QColor(255, 210, 0, 45))
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setBackgroundBrush(Qt.darkGray)
+        self._down = False
+        self.set_mode("pan")
+
+    def _rect_item(self, color, fill):
+        it = QGraphicsRectItem()
+        pen = QPen(color, 2, Qt.DashLine)
+        pen.setCosmetic(True)                       # same width at any zoom
+        it.setPen(pen)
+        if fill is not None:
+            it.setBrush(fill)
+        it.setZValue(10)
+        it.hide()
+        self.scene_.addItem(it)
+        return it
+
+    def set_mode(self, mode: str):
+        self.mode = mode
+        self.setDragMode(QGraphicsView.ScrollHandDrag if mode == "pan" else QGraphicsView.NoDrag)
+        if mode == "pan":
+            self.viewport().unsetCursor()
+        else:
+            self.viewport().setCursor(Qt.SizeAllCursor if mode == "move" else Qt.CrossCursor)
+
+    def show_rect(self, item, rect):
+        if rect is None:
+            item.hide()
+        else:
+            item.setRect(QRectF(*rect))
+            item.show()
 
     def show_rgb(self, rgb: np.ndarray, fit: bool = False):
         self.item.setPixmap(QPixmap.fromImage(to_qimage(rgb)))
         self.scene_.setSceneRect(self.item.boundingRect())
         if fit:
-            self.fitInView(self.item, Qt.KeepAspectRatio)
+            self.fit()
+
+    def fit(self):
+        self.fitInView(self.item, Qt.KeepAspectRatio)
 
     def wheelEvent(self, e):
         f = 1.15 if e.angleDelta().y() > 0 else 1 / 1.15
         self.scale(f, f)
+
+    def _xy(self, e):
+        p = self.mapToScene(e.position().toPoint())
+        return p.x(), p.y()
+
+    def mousePressEvent(self, e):
+        if self.mode != "pan" and e.button() == Qt.LeftButton:
+            self._down = True
+            self.pressed.emit(*self._xy(e))
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._down:
+            self.dragged.emit(*self._xy(e))
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._down:
+            self._down = False
+            self.released.emit(*self._xy(e))
+            return
+        super().mouseReleaseEvent(e)
 
 
 # ------------------------------------------------------------------ photo tab
@@ -96,6 +159,26 @@ AI_SLIDERS = [  # key, label, lo, hi (in 1/100)
     ("slim", "Slim jaw", 0, 100), ("eyes", "Eye clarity", 0, 100), ("teeth", "Teeth whitening", 0, 100),
     ("bg_blur", "Background blur", 0, 100),
 ]
+ASPECTS = {"Free": None, "Same as canvas": "canvas", "Same as selected photo": "layer", "1:1 square": 1.0,
+           "4:5 portrait": 0.8, "5:4": 1.25, "2:3 portrait": 2 / 3, "3:2": 1.5, "9:16 story": 9 / 16, "16:9": 16 / 9}
+IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)"
+
+
+def read_rgb(path: str) -> np.ndarray:
+    data = np.fromfile(path, np.uint8)                 # works with non-ASCII Windows paths
+    bgr = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError(f"Cannot read {path}")
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+
+def layer_icon(l: Layer, size: int = 44) -> QIcon:
+    px = l.source if l.is_photo else l.pixels
+    h, w = px.shape[:2]
+    s = size / max(h, w)
+    small = np.ascontiguousarray(cv2.resize(px, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA))
+    img = QImage(small.data, small.shape[1], small.shape[0], 4 * small.shape[1], QImage.Format_RGBA8888).copy()
+    return QIcon(QPixmap.fromImage(img))
 
 
 class PhotoTab(QWidget):
@@ -107,98 +190,227 @@ class PhotoTab(QWidget):
         self.doc: Document | None = None
         self._editors: dict[str, object] = {}
         self._updating = False
+        self._crop = None            # (x, y, w, h) on the canvas
+        self._drag = None
+        self._redraw_pending = False
 
+        # ---- canvas + tools
         self.canvas = Canvas()
+        self.canvas.pressed.connect(self._press)
+        self.canvas.dragged.connect(self._drag_to)
+        self.canvas.released.connect(self._release)
+        tools = QHBoxLayout()
+        self.tool_btns = {}
+        group = QButtonGroup(self)
+        for key, text, tip in (("pan", "Pan / zoom", "Drag to scroll, mouse wheel to zoom"),
+                               ("move", "Move layer", "Drag the selected photo layer on the canvas"),
+                               ("crop", "Crop", "Drag a rectangle, then press Apply crop")):
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.setToolTip(tip)
+            group.addButton(b)
+            b.clicked.connect(lambda _=False, k=key: self.set_tool(k))
+            self.tool_btns[key] = b
+            tools.addWidget(b)
+        self.tool_btns["pan"].setChecked(True)
+        fit_btn = QPushButton("Fit view")
+        fit_btn.clicked.connect(self.canvas.fit)
+        tools.addStretch()
+        tools.addWidget(fit_btn)
         self.compare = QPushButton("Hold to compare with original")
         self.compare.pressed.connect(lambda: self._show_original(True))
         self.compare.released.connect(lambda: self._show_original(False))
-        left = QWidget(); lv = QVBoxLayout(left); lv.setContentsMargins(0, 0, 0, 0)
-        lv.addWidget(self.canvas); lv.addWidget(self.compare)
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.addLayout(tools)
+        lv.addWidget(self.canvas)
+        lv.addWidget(self.compare)
 
-        # layers
+        # ---- layers
         self.layers = QListWidget()
+        self.layers.setIconSize(QSize(44, 44))
+        self.layers.setMaximumHeight(190)
         self.layers.currentRowChanged.connect(self._select_layer)
         self.layers.itemChanged.connect(self._layer_checked)
         lbtn = QHBoxLayout()
-        for text, fn in (("Add image", self.add_image_layer), ("Duplicate", self._dup), ("Delete", self._delete),
+        for text, fn in (("Add photos", self.add_image_layer), ("Duplicate", self._dup), ("Delete", self._delete),
                          ("Up", lambda: self._move(1)), ("Down", lambda: self._move(-1))):
-            b = QPushButton(text); b.clicked.connect(fn); lbtn.addWidget(b)
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            lbtn.addWidget(b)
         self.opacity = slider(0, 100, 100)
         self.opacity.valueChanged.connect(self._layer_props)
-        self.blend = QComboBox(); self.blend.addItems(BLEND_MODES)
+        self.blend = QComboBox()
+        self.blend.addItems(BLEND_MODES)
         self.blend.currentTextChanged.connect(self._layer_props)
         lay_box = QGroupBox("Layers (top of list = top layer)")
-        lf = QVBoxLayout(lay_box); lf.addWidget(self.layers); lf.addLayout(lbtn)
-        f = QFormLayout(); f.addRow("Opacity", self.opacity); f.addRow("Blend", self.blend); lf.addLayout(f)
+        lf = QVBoxLayout(lay_box)
+        lf.addWidget(self.layers)
+        lf.addLayout(lbtn)
+        f = QFormLayout()
+        f.addRow("Opacity", self.opacity)
+        f.addRow("Blend", self.blend)
+        lf.addLayout(f)
 
-        # adjustments of the selected layer
+        # ---- position / size of the selected photo layer
+        self.tr_box = QGroupBox("Position and size of the selected photo")
+        tf = QFormLayout(self.tr_box)
+        self.tx_spin, self.ty_spin = QSpinBox(), QSpinBox()
+        for sp in (self.tx_spin, self.ty_spin):
+            sp.setRange(-100000, 100000)
+            sp.setSuffix(" px")
+            sp.valueChanged.connect(self._spin_pos)
+        self.scale_spin = QDoubleSpinBox()
+        self.scale_spin.setRange(1, 2000)
+        self.scale_spin.setDecimals(1)
+        self.scale_spin.setSuffix(" %")
+        self.scale_spin.valueChanged.connect(self._spin_scale)
+        pos = QHBoxLayout()
+        pos.addWidget(QLabel("X")); pos.addWidget(self.tx_spin); pos.addWidget(QLabel("Y")); pos.addWidget(self.ty_spin)
+        tf.addRow("Position", pos)
+        tf.addRow("Size", self.scale_spin)
+        tb = QHBoxLayout()
+        for text, fn in (("Fit canvas", lambda: self._fit("fit")), ("Fill canvas", lambda: self._fit("fill")),
+                         ("100 %", lambda: self._scale_to(1.0))):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            tb.addWidget(b)
+        tf.addRow(tb)
+
+        # ---- crop
+        crop_box = QGroupBox("Crop")
+        cv_ = QVBoxLayout(crop_box)
+        self.crop_aspect = QComboBox()
+        self.crop_aspect.addItems(list(ASPECTS))
+        self.crop_aspect.currentTextChanged.connect(self._aspect_changed)
+        self.crop_layer_only = QCheckBox("Crop only the selected layer (canvas keeps its size)")
+        self.crop_info = QLabel("Choose the Crop tool, then drag a rectangle on the image. Drag inside it to move it.")
+        self.crop_info.setWordWrap(True)
+        cf = QFormLayout()
+        cf.addRow("Aspect ratio", self.crop_aspect)
+        cv_.addLayout(cf)
+        cv_.addWidget(self.crop_layer_only)
+        cv_.addWidget(self.crop_info)
+        cb = QHBoxLayout()
+        self.crop_apply = QPushButton("Apply crop")
+        self.crop_apply.clicked.connect(self.apply_crop)
+        self.crop_apply.setEnabled(False)
+        sel_all = QPushButton("Select all")
+        sel_all.clicked.connect(self._crop_all)
+        clear = QPushButton("Clear")
+        clear.clicked.connect(lambda: self._set_crop(None))
+        for b in (self.crop_apply, sel_all, clear):
+            cb.addWidget(b)
+        cv_.addLayout(cb)
+
+        # ---- adjustments of the selected layer
         self.adj = {}
         adj_box = QGroupBox("Adjust selected layer")
         af = QFormLayout(adj_box)
         for k in Adjustments().__dict__:
             lo = 0 if k in ("sharpen", "blur") else -100
-            s = slider(lo, 100, 0); s.sliderReleased.connect(self._adjust_changed)
-            self.adj[k] = s; af.addRow(k.capitalize(), s)
+            s = slider(lo, 100, 0)
+            s.sliderReleased.connect(self._adjust_changed)
+            self.adj[k] = s
+            af.addRow(k.capitalize(), s)
 
-        # AI panel
+        # ---- AI panel
         ai_box = QGroupBox("AI (applied as a new layer)")
         av = QVBoxLayout(ai_box)
         aform = QFormLayout()
+        self.ai_target = QComboBox()
+        self.ai_target.addItems(["Selected layer only", "Everything visible up to the selected layer"])
+        self.ai_target.setToolTip("Selected layer only: each photo is edited on its own, whatever is above or below it.")
+        aform.addRow("AI edits", self.ai_target)
         self.ai = {}
         for key, label, lo, hi in AI_SLIDERS:
-            s = slider(lo, hi, 0); self.ai[key] = s; aform.addRow(label, s)
+            s = slider(lo, hi, 0)
+            self.ai[key] = s
+            aform.addRow(label, s)
         self.genuine = QCheckBox("Genuine smile (add cheek raise, AU6)"); self.genuine.setChecked(True)
         self.keep_lines = QCheckBox("Keep expression lines when retouching"); self.keep_lines.setChecked(True)
         self.keep_moles = QCheckBox("Keep moles and freckles"); self.keep_moles.setChecked(True)
-        self.intensify = QComboBox(); self.intensify.addItems(["(none)", "happiness", "sadness", "surprise", "fear", "anger", "disgust"])
+        self.intensify = QComboBox()
+        self.intensify.addItems(["(none)", "happiness", "sadness", "surprise", "fear", "anger", "disgust"])
         self.intensify_amt = slider(0, 100, 40)
-        aform.addRow("Intensify emotion", self.intensify); aform.addRow("  amount", self.intensify_amt)
+        aform.addRow("Intensify emotion", self.intensify)
+        aform.addRow("  amount", self.intensify_amt)
         av.addLayout(aform)
         for w in (self.genuine, self.keep_lines, self.keep_moles):
             av.addWidget(w)
         row = QHBoxLayout()
         self.analyze_btn = QPushButton("Analyze face"); self.analyze_btn.clicked.connect(self.analyze)
         self.apply_btn = QPushButton("Apply AI edit"); self.apply_btn.clicked.connect(self.apply_ai)
-        row.addWidget(self.analyze_btn); row.addWidget(self.apply_btn); av.addLayout(row)
+        row.addWidget(self.analyze_btn); row.addWidget(self.apply_btn)
+        av.addLayout(row)
         self.report = QPlainTextEdit(); self.report.setReadOnly(True); self.report.setMinimumHeight(170)
         av.addWidget(self.report)
 
-        side = QWidget(); sv = QVBoxLayout(side)
-        for w in (lay_box, adj_box, ai_box):
+        side = QWidget()
+        sv = QVBoxLayout(side)
+        for w in (lay_box, self.tr_box, crop_box, adj_box, ai_box):
             sv.addWidget(w)
         scroll = QScrollArea(); scroll.setWidget(side); scroll.setWidgetResizable(True); scroll.setMinimumWidth(470)
-        split = QSplitter(); split.addWidget(left); split.addWidget(scroll); split.setStretchFactor(0, 3); split.setSizes([900, 480])
+        split = QSplitter(); split.addWidget(left); split.addWidget(scroll)
+        split.setStretchFactor(0, 3); split.setSizes([900, 480])
         QVBoxLayout(self).addWidget(split)
+        self.tr_box.setEnabled(False)
 
     # ---- document ----
     def open_image(self, path: str):
-        self.doc = Document.from_image(path)
+        rgb = read_rgb(path)
+        self.doc = Document(rgb.shape[1], rgb.shape[0])
+        self.doc.add(Layer.photo(Path(path).stem, rgb))
         self._editors.clear()
+        self._set_crop(None)
         self.refresh(fit=True)
         self.status.emit(f"Opened {path}")
 
-    def refresh(self, fit=False):
+    def new_canvas(self, width: int, height: int, color=(255, 255, 255)):
+        self.doc = Document(width, height)
+        self.doc.add(Layer.from_rgb("Background", np.full((height, width, 3), color, np.uint8)))
+        self._set_crop(None)
+        self.refresh(fit=True)
+        self.status.emit(f"New {width}x{height} canvas: use Add photos to place pictures on it")
+
+    def refresh(self, fit=False, select: str | None = None):
         if not self.doc:
             return
+        keep = select or (self.current().id if self.current() else None)
         self._updating = True
-        row = self.layers.currentRow()
         self.layers.clear()
         for l in reversed(self.doc.layers):                       # top layer first in the list
-            it = QListWidgetItem(l.name)
+            it = QListWidgetItem(layer_icon(l), l.name)
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if l.visible else Qt.Unchecked)
             it.setData(Qt.UserRole, l.id)
             self.layers.addItem(it)
-        self.layers.setCurrentRow(min(max(row, 0), self.layers.count() - 1))
+        row = next((r for r in range(self.layers.count()) if self.layers.item(r).data(Qt.UserRole) == keep), 0)
+        self.layers.setCurrentRow(row)
         self._updating = False
-        self._select_layer(self.layers.currentRow())
+        self._select_layer(row)
         self.canvas.show_rgb(self.doc.composite(), fit=fit)
 
     def current(self) -> Layer | None:
         it = self.layers.currentItem()
         if not it or not self.doc:
             return None
-        return self.doc.layers[self.doc.index_of(it.data(Qt.UserRole))]
+        try:
+            return self.doc.layer(it.data(Qt.UserRole))
+        except StopIteration:
+            return None
+
+    def _redraw(self):
+        self._redraw_pending = False
+        if self.doc:
+            self.canvas.show_rgb(self.doc.composite())
+            self._update_outline()
+
+    def _schedule_redraw(self):
+        if not self._redraw_pending:                 # at most ~30 redraws a second while dragging
+            self._redraw_pending = True
+            QTimer.singleShot(30, self._redraw)
 
     def _show_original(self, on: bool):
         if self.doc:
@@ -212,15 +424,28 @@ class PhotoTab(QWidget):
         self.opacity.setValue(int(l.opacity * 100)); self.blend.setCurrentText(l.blend)
         for k, s in self.adj.items():
             s.setValue(int(getattr(l.adjust, k) * 100))
+        self._sync_transform(l)
         self._updating = False
         if l.meta.get("report"):
             self.report.setPlainText(l.meta["report"])
+        self._update_outline()
+
+    def _sync_transform(self, l: Layer):
+        self.tr_box.setEnabled(l.is_photo)
+        old, self._updating = self._updating, True
+        self.tx_spin.setValue(int(round(l.tx))); self.ty_spin.setValue(int(round(l.ty)))
+        self.scale_spin.setValue(l.scale * 100)
+        self._updating = old
+
+    def _update_outline(self):
+        l = self.current()
+        show = l is not None and l.is_photo and self.canvas.mode in ("move", "crop") and len(self.doc.layers) > 1
+        self.canvas.show_rect(self.canvas.outline, l.bounds() if show else None)
 
     def _layer_checked(self, item):
         if self._updating or not self.doc:
             return
-        l = self.doc.layers[self.doc.index_of(item.data(Qt.UserRole))]
-        l.visible = item.checkState() == Qt.Checked
+        self.doc.layer(item.data(Qt.UserRole)).visible = item.checkState() == Qt.Checked
         self.canvas.show_rgb(self.doc.composite())
 
     def _layer_props(self, *_):
@@ -238,19 +463,29 @@ class PhotoTab(QWidget):
         l.adjust = Adjustments(**{k: s.value() / 100 for k, s in self.adj.items()})
         self.canvas.show_rgb(self.doc.composite())
 
-    def add_image_layer(self):
-        if not self.doc:
+    def add_image_layer(self, paths=None):
+        if not paths:
+            paths, _ = QFileDialog.getOpenFileNames(self, "Add photos as layers", "", IMAGE_FILTER)
+        paths = list(paths or [])
+        if not paths:
             return
-        p, _ = QFileDialog.getOpenFileName(self, "Add image layer", "", "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
-        if p:
-            self.doc.snapshot()
-            rgb = cv2.cvtColor(cv2.imread(p), cv2.COLOR_BGR2RGB)
-            self.doc.add(Layer.from_rgb(Path(p).stem, rgb))
-            self.refresh()
+        if not self.doc:
+            self.open_image(paths.pop(0))
+        if not paths:
+            return
+        self.doc.snapshot()
+        new = None
+        for p in paths:
+            new = self.doc.add(Layer.photo(Path(p).stem, read_rgb(p)))
+            self.doc.fit(new.id, "fit")
+        self.refresh(select=new.id)
+        self.status.emit(f"Added {len(paths)} photo layer(s). Use Move layer or the Position and size box to place them.")
 
     def _dup(self):
         if self.current():
-            self.doc.snapshot(); self.doc.duplicate(self.current().id); self.refresh()
+            self.doc.snapshot()
+            d = self.doc.duplicate(self.current().id)
+            self.refresh(select=d.id)
 
     def _delete(self):
         if self.current() and len(self.doc.layers) > 1:
@@ -259,14 +494,176 @@ class PhotoTab(QWidget):
     def _move(self, d):
         if self.current():
             lid = self.current().id
-            self.doc.snapshot(); self.doc.move(lid, d); self.refresh()
-            for r in range(self.layers.count()):
-                if self.layers.item(r).data(Qt.UserRole) == lid:
-                    self.layers.setCurrentRow(r)
+            self.doc.snapshot(); self.doc.move(lid, d); self.refresh(select=lid)
 
     def undo(self):
         if self.doc and self.doc.undo():
-            self.refresh()
+            self._set_crop(None)
+            self.refresh(fit=True)
+
+    # ---- tools: move and crop ----
+    def set_tool(self, key: str):
+        self.tool_btns[key].setChecked(True)
+        self.canvas.set_mode(key)
+        if key != "crop":
+            self._set_crop(None)
+        self._update_outline()
+        self.status.emit({"pan": "Pan / zoom: drag to scroll, mouse wheel to zoom",
+                          "move": "Move layer: drag the selected photo",
+                          "crop": "Crop: drag a rectangle, then press Apply crop"}[key])
+
+    def _press(self, x, y):
+        if not self.doc:
+            return
+        if self.canvas.mode == "crop":
+            r = self._crop
+            inside = r and r[0] <= x <= r[0] + r[2] and r[1] <= y <= r[1] + r[3]
+            self._drag = ("crop-move", x, y, r) if inside else ("crop-new", x, y, None)
+        elif self.canvas.mode == "move":
+            l = self.current()
+            if l is None or not l.is_photo:
+                self.status.emit("Select a photo layer in the list to move it")
+                self._drag = None
+                return
+            self.doc.snapshot()
+            self._drag = ("move", x, y, (l.tx, l.ty))
+
+    def _drag_to(self, x, y):
+        if not self._drag or not self.doc:
+            return
+        kind, x0, y0, start = self._drag
+        if kind == "crop-new":
+            self._set_crop(self._aspect_rect(x0, y0, x, y))
+        elif kind == "crop-move":
+            W, H = self.doc.width, self.doc.height
+            nx = float(np.clip(start[0] + x - x0, 0, W - start[2]))
+            ny = float(np.clip(start[1] + y - y0, 0, H - start[3]))
+            self._set_crop((nx, ny, start[2], start[3]))
+        elif kind == "move":
+            l = self.current()
+            self.doc.set_transform(l.id, start[0] + x - x0, start[1] + y - y0)
+            self._sync_transform(l)
+            self._schedule_redraw()
+
+    def _release(self, x, y):
+        if self._drag:
+            self._drag_to(x, y)
+            if self._drag[0] == "move":
+                self._redraw()
+            elif self._crop and (self._crop[2] < 2 or self._crop[3] < 2):
+                self._set_crop(None)
+        self._drag = None
+
+    def _ratio(self):
+        v = ASPECTS[self.crop_aspect.currentText()]
+        if v == "canvas":
+            return self.doc.width / self.doc.height
+        if v == "layer":
+            l = self.current()
+            x, y, w, h = l.bounds() if l is not None else (0, 0, self.doc.width, self.doc.height)
+            return w / h
+        return v
+
+    def _aspect_rect(self, x0, y0, x1, y1):
+        W, H = self.doc.width, self.doc.height
+        x0, y0 = float(np.clip(x0, 0, W)), float(np.clip(y0, 0, H))
+        x1, y1 = float(np.clip(x1, 0, W)), float(np.clip(y1, 0, H))
+        dx, dy = x1 - x0, y1 - y0
+        ratio = self._ratio()
+        if ratio:
+            w, h = abs(dx), abs(dy)
+            if w > h * ratio:
+                w = h * ratio
+            else:
+                h = w / ratio
+            dx, dy = (w if dx >= 0 else -w), (h if dy >= 0 else -h)
+        return (min(x0, x0 + dx), min(y0, y0 + dy), abs(dx), abs(dy))
+
+    def _aspect_changed(self, *_):
+        if not self._crop or not self.doc:
+            return
+        x, y, w, h = self._crop
+        ratio = self._ratio()
+        if ratio:                                           # largest rectangle of the new shape inside the old one
+            nw, nh = (h * ratio, h) if w > h * ratio else (w, w / ratio)
+            self._set_crop((x + (w - nw) / 2, y + (h - nh) / 2, nw, nh))
+
+    def _crop_all(self):
+        if not self.doc:
+            return
+        self.set_tool("crop")
+        W, H = self.doc.width, self.doc.height
+        ratio = self._ratio()
+        if not ratio:
+            self._set_crop((0.0, 0.0, float(W), float(H)))
+        else:
+            w, h = (H * ratio, H) if W > H * ratio else (W, W / ratio)
+            self._set_crop(((W - w) / 2, (H - h) / 2, w, h))
+
+    def _set_crop(self, rect):
+        self._crop = rect
+        self.canvas.show_rect(self.canvas.crop_rect, rect)
+        self.crop_apply.setEnabled(rect is not None)
+        if rect is None:
+            self.crop_info.setText("Choose the Crop tool, then drag a rectangle on the image. Drag inside it to move it.")
+        else:
+            x, y, w, h = (int(round(v)) for v in rect)
+            self.crop_info.setText(f"Selection: {w} x {h} px at ({x}, {y})")
+
+    def apply_crop(self):
+        if not self.doc or not self._crop:
+            return
+        x, y, w, h = (int(round(v)) for v in self._crop)
+        if w < 2 or h < 2:
+            return
+        l = self.current()
+        only_layer = self.crop_layer_only.isChecked() and l is not None
+        self.doc.snapshot()
+        try:
+            if only_layer:
+                self.doc.crop_layer(l.id, x, y, w, h)
+            else:
+                self.doc.crop(x, y, w, h)
+        except ValueError as e:
+            self.doc.undo()
+            QMessageBox.warning(self, "Crop", str(e))
+            return
+        self._set_crop(None)
+        self.refresh(fit=not only_layer)
+        self.status.emit(f"Cropped {'layer ' + l.name if only_layer else 'image'} to {w} x {h} px")
+
+    # ---- position / size ----
+    def _spin_pos(self, *_):
+        l = self.current()
+        if self._updating or l is None or not l.is_photo:
+            return
+        self.doc.snapshot()
+        self.doc.set_transform(l.id, self.tx_spin.value(), self.ty_spin.value())
+        self._redraw()
+
+    def _spin_scale(self, *_):
+        l = self.current()
+        if self._updating or l is None or not l.is_photo:
+            return
+        self._scale_to(self.scale_spin.value() / 100)
+
+    def _scale_to(self, s):
+        l = self.current()
+        if l is None or not l.is_photo:
+            return
+        self.doc.snapshot()
+        self.doc.scale_about_center(l.id, s)
+        self._sync_transform(l)
+        self._redraw()
+
+    def _fit(self, mode):
+        l = self.current()
+        if l is None or not l.is_photo:
+            return
+        self.doc.snapshot()
+        self.doc.fit(l.id, mode)
+        self._sync_transform(l)
+        self._redraw()
 
     # ---- AI ----
     def recipe(self):
@@ -286,9 +683,18 @@ class PhotoTab(QWidget):
                           intensify=None if intens == "(none)" else intens, intensify_amount=self.intensify_amt.value() / 100,
                           slim=v["slim"], eyes=v["eyes"], teeth=v["teeth"], bg_blur=v["bg_blur"])
 
+    def _ai_input(self, l: Layer):
+        """What the AI edits: the selected photo at its own resolution, the selected layer's pixels,
+        or the merged image up to the selected layer."""
+        if self.ai_target.currentIndex() == 0:
+            if l.is_photo:
+                return l.source[..., :3].copy(), "photo"
+            return l.rgb.copy(), "layer"
+        return self.doc.flatten_below(l.id), "merged"
+
     def _editor_for(self, rgb):
         from ..edits.editor import PortraitEditor
-        key = str(hash(rgb[::16, ::16].tobytes()))
+        key = str(hash(rgb[::16, ::16].tobytes())) + str(rgb.shape)
         if key not in self._editors:
             self._editors = {key: PortraitEditor(rgb)}   # keep one cached analysis
         return self._editors[key]
@@ -297,13 +703,14 @@ class PhotoTab(QWidget):
         l = self.current()
         if l is None:
             return
-        rgb = self.doc.flatten_below(l.id)
+        rgb, _ = self._ai_input(l)
 
         def work(progress):
             from .. import anatomy
             ed = self._editor_for(rgb)
             emo = anatomy.emotions(anatomy.action_units(ed.face.blendshapes))
-            lines = ["EMOTION: " + ", ".join(f"{k} {v:.2f}" for k, v in sorted(emo.items(), key=lambda kv: -kv[1])[:4])]
+            lines = [f"LAYER: {l.name}",
+                     "EMOTION: " + ", ".join(f"{k} {v:.2f}" for k, v in sorted(emo.items(), key=lambda kv: -kv[1])[:4])]
             g = anatomy.smile_genuineness(ed.aus)
             if g is not None:
                 lines.append(f"Smile genuineness (AU6/AU12): {g:.0%}")
@@ -321,7 +728,7 @@ class PhotoTab(QWidget):
         l = self.current()
         if l is None:
             return
-        rgb = self.doc.flatten_below(l.id)
+        rgb, kind = self._ai_input(l)
         recipe = self.recipe()
 
         def work(progress):
@@ -331,11 +738,17 @@ class PhotoTab(QWidget):
         def done(res):
             self.doc.snapshot()
             parts = [k for k, s in self.ai.items() if s.value()] + ([self.intensify.currentText()] if self.intensify.currentIndex() else [])
-            name = "AI: " + (", ".join(parts) or "no change")
-            new = Layer.from_rgb(name, res.image, meta={"recipe": res.report["recipe"], "report": format_report(res.report)})
+            name = "AI: " + (", ".join(parts) or "no change") + ("" if kind == "merged" else f" ({l.name})")
+            meta = {"recipe": res.report["recipe"], "report": format_report(res.report)}
+            if kind == "photo":            # same photo, same place: follows the original when moved or cropped
+                img = np.concatenate([res.image, l.source[..., 3:]], 2)
+                new = Layer.photo(name, img, meta={**meta, "parent": l.id}, tx=l.tx, ty=l.ty, scale=l.scale)
+            elif kind == "layer":
+                new = Layer(name, np.concatenate([res.image, l.pixels[..., 3:]], 2), meta={**meta, "parent": l.id})
+            else:
+                new = Layer.from_rgb(name, res.image, meta=meta)
             self.doc.add(new, self.doc.index_of(l.id) + 1)
-            self.refresh()
-            self.layers.setCurrentRow(self.layers.count() - 1 - self.doc.index_of(new.id))
+            self.refresh(select=new.id)
             self.report.setPlainText(new.meta["report"])
         self._run(work, done, "Applying AI edit...")
 
@@ -565,7 +978,9 @@ class MainWindow(QMainWindow):
         for t in (self.photo, self.video):
             t.status.connect(self.statusBar().showMessage)
         m = self.menuBar().addMenu("&File")
-        for text, key, fn in (("Open image...", QKeySequence.Open, self._open), ("Open project...", None, self._open_project),
+        for text, key, fn in (("Open image...", QKeySequence.Open, self._open), ("New canvas...", QKeySequence.New, self._new),
+                              ("Add photos as layers...", "Ctrl+Shift+O", self.photo.add_image_layer),
+                              ("Open project...", None, self._open_project),
                               ("Save project...", QKeySequence.Save, self._save_project), ("Export image...", "Ctrl+E", self._export),
                               ("Quit", QKeySequence.Quit, self.close)):
             a = QAction(text, self)
@@ -574,12 +989,27 @@ class MainWindow(QMainWindow):
             a.triggered.connect(fn); m.addAction(a)
         e = self.menuBar().addMenu("&Edit")
         u = QAction("Undo", self); u.setShortcut(QKeySequence.Undo); u.triggered.connect(self.photo.undo); e.addAction(u)
-        self.statusBar().showMessage("Open an image (File > Open) or add clips in the Video tab")
+        for text, key, tool in (("Pan / zoom tool", "H", "pan"), ("Move layer tool", "V", "move"), ("Crop tool", "C", "crop")):
+            a = QAction(text, self); a.setShortcut(key)
+            a.triggered.connect(lambda _=False, t=tool: self.photo.set_tool(t)); e.addAction(a)
+        a = QAction("Apply crop", self); a.triggered.connect(self.photo.apply_crop); e.addAction(a)
+        self.statusBar().showMessage("Open an image (File > Open), start a blank canvas (File > New) or add clips in the Video tab")
 
     def _open(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Open image", "", "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
+        p, _ = QFileDialog.getOpenFileName(self, "Open image", "", IMAGE_FILTER)
         if p:
             self.photo.open_image(p)
+
+    def _new(self):
+        text, ok = QInputDialog.getText(self, "New canvas", "Size in pixels (width x height):", text="1920x1080")
+        if ok and text:
+            try:
+                w, h = (int(v) for v in text.lower().replace(" ", "").split("x"))
+                assert 16 <= w <= 20000 and 16 <= h <= 20000
+            except Exception:
+                QMessageBox.warning(self, "New canvas", "Type a size like 1920x1080.")
+                return
+            self.photo.new_canvas(w, h)
 
     def _save_project(self):
         if self.photo.doc:

@@ -163,6 +163,80 @@ def test_app_applies_ai_edit_as_new_layer():
     assert "AU12" in w.photo.doc.layers[-1].meta["report"]
 
 
+def test_photo_layers_keep_aspect_move_and_follow():
+    from portrait_ai.app.document import Document, Layer
+    d = Document(200, 100)
+    d.add(Layer.from_rgb("bg", np.full((100, 200, 3), 255, np.uint8)))
+    ph = d.add(Layer.photo("p", np.full((50, 50, 3), 10, np.uint8)))
+    d.fit(ph.id, "fit")                                          # square photo on a wide canvas: not stretched
+    assert ph.bounds() == (50.0, 0.0, 100.0, 100.0)
+    assert d.composite()[50, 20, 0] == 255 and d.composite()[50, 100, 0] == 10
+    ai = d.add(Layer.photo("AI", np.full((50, 50, 3), 200, np.uint8), meta={"parent": ph.id}, tx=ph.tx, ty=ph.ty, scale=ph.scale))
+    d.snapshot()
+    d.set_transform(ph.id, 0, 0, 1.0)                            # move + shrink: the AI layer follows
+    assert ai.bounds() == ph.bounds() == (0, 0, 50, 50)
+    assert d.composite()[25, 25, 0] == 200 and d.composite()[75, 150, 0] == 255
+    assert d.undo() and d.layer(ph.id).bounds() == (50.0, 0.0, 100.0, 100.0)
+
+
+def test_crop_document_and_single_layer():
+    from portrait_ai.app.document import Document, Layer
+    img = np.zeros((100, 200, 3), np.uint8)
+    img[:, 100:] = 255
+    d = Document(200, 100)
+    base = d.add(Layer.photo("p", img))
+    canvas = d.add(Layer.from_rgb("c", np.full((100, 200, 3), 50, np.uint8), opacity=0.0))
+    d.snapshot()
+    d.crop(90, 10, 20, 50)                                       # whole document
+    assert (d.width, d.height) == (20, 50) and canvas.pixels.shape[:2] == (50, 20)
+    out = d.composite()
+    assert out[0, 0, 0] == 0 and out[0, 19, 0] == 255
+    assert d.undo() and (d.width, d.height) == (200, 100)
+    d.crop_layer(d.layers[0].id, 150, 0, 50, 100)                # one layer: canvas keeps its size
+    l = d.layers[0]
+    assert (d.width, d.height) == (200, 100) and l.source.shape[:2] == (100, 50) and l.bounds()[0] == 150
+    assert l.pixels[50, 10, 3] == 0 and l.pixels[50, 160, 3] == 255
+    with tempfile.TemporaryDirectory() as tmp:                   # photo layers survive save / load
+        d.save(Path(tmp) / "p.pai")
+        d2 = Document.load(Path(tmp) / "p.pai")
+        assert d2.layers[0].is_photo and np.array_equal(d2.composite(), d.composite())
+
+
+def test_app_edits_each_photo_layer_separately_and_crops():
+    if not IMG.exists():
+        return SKIP
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from portrait_ai.app.main_window import MainWindow
+    second = ROOT / "test_media" / "faces" / "happy_a03.png"
+    w = MainWindow()
+    t = w.photo
+    t.new_canvas(1600, 600)
+    t.add_image_layer([str(IMG), str(second)])
+    doc = t.doc
+    a, b = doc.layers[1], doc.layers[2]
+    doc.set_transform(a.id, 0, 0, 0.6); doc.set_transform(b.id, 800, 0, 0.6)    # side by side
+    t.refresh(select=b.id)
+    before = doc.composite()
+    t.ai_target.setCurrentIndex(0)                                # selected layer only
+    t.ai["smile"].setValue(50)
+    t.apply_ai()
+    t0 = time.time()
+    while time.time() - t0 < 120 and len(doc.layers) == 3:
+        app.processEvents(); time.sleep(0.05)
+    new = doc.layers[-1]
+    assert new.name.startswith("AI: smile") and new.meta["parent"] == b.id and new.is_photo
+    diff = np.abs(doc.composite().astype(int) - before.astype(int)).max(2)
+    assert diff[:, :800].max() == 0 and diff[:, 800:].max() > 0  # only the second photo changed
+    doc.set_transform(b.id, 820, 10)                              # its AI layer moves with it
+    assert new.bounds()[:2] == (820, 10)
+    t.set_tool("crop")
+    t._press(800, 0); t._release(1400, 400)                        # drag a crop rectangle on the canvas
+    t.apply_crop()
+    assert (doc.width, doc.height) == (600, 400)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
