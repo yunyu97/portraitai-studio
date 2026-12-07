@@ -6,3 +6,8 @@ numba==0.62.1
 llvmlite==0.45.1
 numpy<2
 opencv-contrib-python<4.11
+# MediaPipe 0.10.x also needs jax/jaxlib (last Intel-Mac build: 0.4.38) and sentencepiece
+# (0.2.3 has no Intel-Mac wheel, so pip would try to compile it).
+jax==0.4.38
+jaxlib==0.4.38
+sentencepiece==0.2.2
