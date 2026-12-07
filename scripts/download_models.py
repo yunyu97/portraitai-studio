@@ -5,6 +5,7 @@
                                                USC Research License, non-commercial; needs gdown)
 """
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -22,7 +23,15 @@ for path, url in MODEL_URLS.items():
         print(f"ok        {path.name}")
         continue
     print(f"download  {path.name} ...", end="", flush=True)
-    urllib.request.urlretrieve(url, path)
+    for attempt in range(6):                     # retry: CI machines sometimes have brief DNS/network hiccups
+        try:
+            urllib.request.urlretrieve(url, path)
+            break
+        except OSError as e:
+            if attempt == 5:
+                raise
+            print(f" retry ({e})", end="", flush=True)
+            time.sleep(10 * (attempt + 1))
     print(f" {path.stat().st_size / 1e6:.1f} MB")
 
 if "--teacher" in sys.argv:
