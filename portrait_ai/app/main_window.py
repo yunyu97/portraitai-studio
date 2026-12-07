@@ -221,12 +221,18 @@ class PhotoTab(QWidget):
         self.compare = QPushButton("Hold to compare with original")
         self.compare.pressed.connect(lambda: self._show_original(True))
         self.compare.released.connect(lambda: self._show_original(False))
+        self.changes = QPushButton("Hold to show what the selected AI layer changed")
+        self.changes.pressed.connect(lambda: self._show_changes(True))
+        self.changes.released.connect(lambda: self._show_changes(False))
         left = QWidget()
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 0, 0)
         lv.addLayout(tools)
         lv.addWidget(self.canvas)
-        lv.addWidget(self.compare)
+        hb = QHBoxLayout()
+        hb.addWidget(self.compare)
+        hb.addWidget(self.changes)
+        lv.addLayout(hb)
 
         # ---- layers
         self.layers = QListWidget()
@@ -324,6 +330,9 @@ class PhotoTab(QWidget):
         self.ai_target.addItems(["Selected layer only", "Everything visible up to the selected layer"])
         self.ai_target.setToolTip("Selected layer only: each photo is edited on its own, whatever is above or below it.")
         aform.addRow("AI edits", self.ai_target)
+        self.ai_faces = QComboBox()
+        self.ai_faces.addItems(["All faces in the photo", "Largest face only"])
+        aform.addRow("Faces", self.ai_faces)
         self.ai = {}
         for key, label, lo, hi in AI_SLIDERS:
             s = slider(lo, hi, 0)
@@ -416,6 +425,26 @@ class PhotoTab(QWidget):
     def _show_original(self, on: bool):
         if self.doc:
             self.canvas.show_rgb(self.doc.layers[0].rgb if on else self.doc.composite())
+
+    def _show_changes(self, on: bool):
+        """Highlight in magenta every pixel the selected layer changes (subtle edits are easy to miss)."""
+        if not self.doc:
+            return
+        now = self.doc.composite()
+        if not on:
+            self.canvas.show_rgb(now)
+            return
+        l = self.current()
+        others = [x for x in self.doc.layers if l is None or x.id != l.id]
+        before = self.doc.composite(others) if others else self.doc.layers[0].rgb
+        diff = np.abs(now.astype(int) - before.astype(int)).max(2)
+        out = (now * 0.35 + 90).astype(np.uint8)
+        strength = np.clip(diff / 12.0, 0, 1)[..., None]
+        out = (out * (1 - strength) + np.array([255, 0, 200]) * strength).astype(np.uint8)
+        self.canvas.show_rgb(out)
+        n = int((diff > 2).sum())
+        self.status.emit(f"{n:,} pixels changed by the selected layer ({100 * n / diff.size:.2f}% of the image)"
+                         if n else "The selected layer changes nothing visible")
 
     def _select_layer(self, _row):
         l = self.current()
@@ -694,11 +723,12 @@ class PhotoTab(QWidget):
         return self.doc.flatten_below(l.id), "merged"
 
     def _editor_for(self, rgb, layer: Layer | None = None, kind: str = "merged"):
-        from ..edits.editor import PortraitEditor
-        key = str(hash(rgb[::16, ::16].tobytes())) + str(rgb.shape)
+        from ..edits.editor import GroupEditor
+        max_faces = 12 if self.ai_faces.currentIndex() == 0 else 1
+        key = str(hash(rgb[::16, ::16].tobytes())) + str(rgb.shape) + str(max_faces)
         if key not in self._editors:
             try:
-                self._editors = {key: PortraitEditor(rgb)}   # keep one cached analysis
+                self._editors = {key: GroupEditor(rgb, max_faces)}   # keep one cached analysis
             except ValueError as e:
                 if "No face" not in str(e) or layer is None:
                     raise
@@ -720,8 +750,16 @@ class PhotoTab(QWidget):
             from .. import anatomy
             ed = self._editor_for(rgb, l, kind)
             emo = anatomy.emotions(anatomy.action_units(ed.face.blendshapes))
-            lines = [f"LAYER: {l.name}",
-                     "EMOTION: " + ", ".join(f"{k} {v:.2f}" for k, v in sorted(emo.items(), key=lambda kv: -kv[1])[:4])]
+            lines = [f"LAYER: {l.name}   FACES FOUND: {ed.n_faces}"]
+            if ed.n_faces > 1:
+                for n, (_, pe) in enumerate(ed.parts, 1):
+                    e = anatomy.emotions(anatomy.action_units(pe.face.blendshapes))
+                    top = sorted(e.items(), key=lambda kv: -kv[1])[:2]
+                    g_ = anatomy.smile_genuineness(pe.aus)
+                    lines.append(f"  face {n}: " + ", ".join(f"{k} {v:.2f}" for k, v in top)
+                                 + (f", smile genuineness {g_:.0%}" if g_ is not None else ""))
+                lines.append("LARGEST FACE IN DETAIL:")
+            lines.append("EMOTION: " + ", ".join(f"{k} {v:.2f}" for k, v in sorted(emo.items(), key=lambda kv: -kv[1])[:4]))
             g = anatomy.smile_genuineness(ed.aus)
             if g is not None:
                 lines.append(f"Smile genuineness (AU6/AU12): {g:.0%}")
@@ -783,8 +821,23 @@ class PhotoTab(QWidget):
 
 
 def format_report(rep: dict) -> str:
-    v = rep.get("verify", {})
+    """Verification text. For group photos: a line per face, then the largest face in detail."""
     lines = []
+    if rep.get("n_faces"):
+        n = rep["n_faces"]
+        lines.append(f"Faces edited: {n}.  Pixels changed: {rep.get('changed_pixels', 0):,} "
+                     "(hold 'show what the selected AI layer changed' to see them)")
+        if n > 1:
+            for i, fr in enumerate(rep.get("per_face", []), 1):
+                req = fr.get("verify", {}).get("requested", {})
+                bits = [f"{c} {'OK' if d['ok'] else 'not visible'}" for c, d in req.items()]
+                asked = rep.get("au_asked", {})
+                capped = [c for c, a in fr.get("au_requested", {}).items()
+                          if abs(asked.get(c, 0)) > 0.02 and abs(a) < 0.5 * abs(asked[c])]
+                lines.append(f"  face {i}: " + (", ".join(bits) if bits else "retouch / colour only")
+                             + (f"  (limited: {', '.join(capped)} already near its natural maximum)" if capped else ""))
+            lines.append("Largest face in detail:")
+    v = rep.get("verify", {})
     for code, d in v.get("requested", {}).items():
         sd = f"{d['anatomy_sd']:+.2f} SD" if d.get("anatomy_sd") is not None else "n/a"
         lines.append(f"{code}: asked {d['asked']:+.2f}, anatomy moved {sd}, tracker "
@@ -797,7 +850,12 @@ def format_report(rep: dict) -> str:
     if "pro_retouch" in rep:
         lines.append(f"Pro retouch (learned): {rep['pro_retouch']}")
     if "outside_face_max_change" in v:
-        lines.append(f"Pixels outside the face changed by at most {v['outside_face_max_change']}")
+        lines.append(f"Pixels outside the faces changed by at most {v['outside_face_max_change']}")
+    asked, given = rep.get("au_asked", {}), rep.get("au_requested", {})
+    limited = [c for c, a in asked.items() if abs(a) > 0.02 and abs(given.get(c, 0)) < 0.5 * abs(a)]
+    if limited:
+        lines.append(f"Note: {', '.join(limited)} limited: the muscle is already near its natural range limit "
+                     "on this face (edits never go past what real muscles can do).")
     return "\n".join(lines) or "No muscle edits requested."
 
 

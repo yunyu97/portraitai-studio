@@ -11,7 +11,7 @@ outside the face changed. An edit that can't be measured is an edit you can't tr
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 
@@ -99,14 +99,22 @@ class EditResult:
     report: dict
 
 
+def _pick(faces, target=None):
+    """The face to edit: the one nearest `target` (x, y), else the largest."""
+    if target is None:
+        return max(faces, key=lambda f: f.interocular)
+    return min(faces, key=lambda f: float(np.hypot(*(f.landmarks[1, :2] - np.asarray(target)))))
+
+
 class PortraitEditor:
-    def __init__(self, rgb: np.ndarray):
+    """Edits ONE face (the largest, or the one nearest `target`). GroupEditor handles several."""
+    def __init__(self, rgb: np.ndarray, target: tuple[float, float] | None = None):
         self.rgb = rgb
-        self.tracker = FaceTracker()
+        self.tracker = FaceTracker(num_faces=4)
         faces = self.tracker.find(rgb)
         if not faces:
             raise ValueError("No face found in this image")
-        self.face = faces[0]
+        self.face = _pick(faces, target)
         self.seg = Segmenter()(rgb)
         self.decoder = AUDecoder.load("photo")
         self.aus = self._measure(self.face)
@@ -154,6 +162,7 @@ class PortraitEditor:
         faces = self.tracker.find(edited)
         if not faces:
             return {"face_found": False}
+        faces = [_pick(faces, self.face.landmarks[1, :2])]     # the same person as before
         # Warps change SHAPE. The geometric (blendshape rule) measurement is the direct check
         # of a shape change; the learned decoder is calibrated to the teacher's appearance-based
         # grades, which also expect skin creases a warp cannot create, so it is reported alongside.
@@ -208,3 +217,69 @@ class PortraitEditor:
             out["outside_face_max_change"] = int(np.abs(edited.astype(int) - self.rgb.astype(int))[m].max()) if m.any() else 0
         out["all_ok"] = all(v["ok"] for v in out["requested"].values())
         return out
+
+
+class GroupEditor:
+    """Edits every face in a photo (or only the largest). Each face is edited by its own
+    PortraitEditor on a crop around it, and only the pixels that edit changed are pasted
+    back, so neighbouring faces never overwrite each other. Background blur is applied once
+    to the whole photo. Exposes .face / .aus of the largest face for analysis."""
+
+    def __init__(self, rgb: np.ndarray, max_faces: int = 12):
+        self.rgb = rgb
+        faces = FaceTracker().find_all(rgb, max_faces)
+        if not faces:
+            raise ValueError("No face found in this image")
+        H, W = rgb.shape[:2]
+        self.parts: list[tuple[tuple[int, int, int, int], PortraitEditor]] = []
+        for f in faces:
+            P = f.landmarks[:, :2]
+            (x0, y0), (x1, y1) = P.min(0), P.max(0)
+            pad = 0.7 * max(x1 - x0, y1 - y0)
+            box = (int(max(0, y0 - pad)), int(min(H, y1 + pad)), int(max(0, x0 - pad)), int(min(W, x1 + pad)))
+            crop = np.ascontiguousarray(rgb[box[0]:box[1], box[2]:box[3]])
+            centre = (P[1, 0] - box[2], P[1, 1] - box[0])
+            try:
+                self.parts.append((box, PortraitEditor(crop, target=centre)))
+            except ValueError:                        # seen in the overview but not up close: skip
+                continue
+        if not self.parts:
+            raise ValueError("No face found in this image")
+        self.face, self.aus = self.parts[0][1].face, self.parts[0][1].aus
+        self._seg = None
+
+    @property
+    def n_faces(self) -> int:
+        return len(self.parts)
+
+    def face_boxes(self) -> list[tuple[int, int, int, int]]:
+        """(x, y, w, h) of each edited face's crop, largest face first."""
+        return [(b[2], b[0], b[3] - b[2], b[1] - b[0]) for b, _ in self.parts]
+
+    def edit(self, r: EditRecipe, verify: bool = True) -> EditResult:
+        img = self.rgb.copy()
+        per_face = []
+        for (y0, y1, x0, x1), ed in self.parts:
+            res = ed.edit(replace(r, bg_blur=0.0), verify=verify)
+            changed = np.any(res.image != self.rgb[y0:y1, x0:x1], axis=2)
+            region = img[y0:y1, x0:x1]
+            region[changed] = res.image[changed]
+            per_face.append(res.report)
+        report = dict(per_face[0])
+        report["recipe"] = asdict(r)
+        report["n_faces"] = len(per_face)
+        report["au_asked"] = {k: round(v, 3) for k, v in r.au_amounts().items()}
+        report["per_face"] = per_face
+        if r.bg_blur > 0:
+            if self._seg is None:
+                self._seg = Segmenter()(self.rgb)
+            img = enhance.blur_background(img, self._seg, r.bg_blur)
+        elif verify:
+            outside = np.ones(img.shape[:2], bool)
+            for (y0, y1, x0, x1), _ in self.parts:
+                outside[y0:y1, x0:x1] = False
+            diff = np.abs(img.astype(int) - self.rgb.astype(int)).max(2)
+            report.setdefault("verify", {})["outside_face_max_change"] = int(diff[outside].max()) if outside.any() else 0
+        changed = np.abs(img.astype(int) - self.rgb.astype(int)).max(2) > 2
+        report["changed_pixels"] = int(changed.sum())
+        return EditResult(img, report)

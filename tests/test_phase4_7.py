@@ -292,6 +292,25 @@ def test_face_search_finds_small_faces_and_nothing_in_flat_layers():
     assert tr.find(np.full((800, 1200, 3), 255, np.uint8)) == []
 
 
+def test_group_editor_edits_every_face_and_nothing_else():
+    a, b = ROOT / "test_media" / "faces" / "neutral_a08.png", ROOT / "test_media" / "faces" / "happy_a03.png"
+    if not (a.exists() and b.exists()):
+        return SKIP
+    from portrait_ai.edits.editor import EditRecipe, GroupEditor
+    group = np.full((1400, 3600, 3), 120, np.uint8)                  # two people, faces small in the frame
+    for i, p in enumerate((a, b)):
+        img = cv2.resize(cv2.cvtColor(cv2.imread(str(p)), cv2.COLOR_BGR2RGB), None, fx=0.5, fy=0.5)
+        y0, x0 = 500, 600 + i * 1600
+        group[y0:y0 + img.shape[0], x0:x0 + img.shape[1]] = img
+    g = GroupEditor(group)
+    assert g.n_faces == 2
+    res = g.edit(EditRecipe(smile=0.4, retouch=0.3))
+    assert res.report["n_faces"] == 2 and res.report["verify"]["outside_face_max_change"] == 0
+    diff = np.abs(res.image.astype(int) - group.astype(int)).max(2)
+    assert diff[:, :1800].max() > 0 and diff[:, 1800:].max() > 0     # both people changed
+    assert all(f["verify"]["requested"]["AU12"]["ok"] for f in res.report["per_face"])
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

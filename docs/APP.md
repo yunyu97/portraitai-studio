@@ -13,7 +13,7 @@
 | Position and size | For the selected photo layer: X/Y position, size in %, **Fit canvas**, **Fill canvas**, **100 %**. Each photo keeps its full resolution, so shrinking and enlarging again loses nothing. |
 | Crop | Pick an aspect ratio (free, same as canvas, same as selected photo, 1:1, 4:5, 2:3, 3:2, 9:16, 16:9), drag the rectangle, then **Apply crop**. It crops the whole image (every layer) or, with **Crop only the selected layer** ticked, just that photo while the canvas keeps its size. **Select all** starts from the largest rectangle of that shape. Ctrl+Z undoes a crop. |
 | Adjust selected layer | Non-destructive brightness, contrast, saturation, temperature, sharpen and blur for one layer. |
-| AI | Choose what the AI edits: **Selected layer only** (default: each photo is edited on its own, at its full resolution, whatever is above or below it) or **Everything visible up to the selected layer** (the merged image). Set the sliders, then **Apply AI edit**. The result is a **new layer** above the source. Hide it, lower its opacity or delete it to undo. An AI layer made from a photo moves, resizes and crops together with that photo. **Analyze face** lists emotions, smile genuineness and the active muscles. |
+| AI | Choose what the AI edits: **Selected layer only** (default: each photo is edited on its own, at its full resolution, whatever is above or below it) or **Everything visible up to the selected layer** (the merged image). Set the sliders, then **Apply AI edit**. The result is a **new layer** above the source. Hide it, lower its opacity or delete it to undo. An AI layer made from a photo moves, resizes and crops together with that photo. **Faces**: **All faces in the photo** (default; group photos: every face is found, even small ones, and edited on its own) or **Largest face only**. **Analyze face** lists each face's emotions, then the largest face's muscles in detail. **Hold to show what the selected AI layer changed** paints every changed pixel magenta, since edits on small faces are easy to miss at full-photo zoom. |
 
 Several photos in one picture (collage):
 1. **File > New canvas** (Ctrl+N), for example 1920x1080; or open one photo as the base.
@@ -62,7 +62,9 @@ the composite as JPG/PNG. Ctrl+Z undoes layer operations, moves and crops.
   Video AI editing at 1280x720 runs at about 1.8 frames per second (about 1 with Pro retouch
   on), so a 30 s clip at 30 fps takes 8-15 minutes to render. Clips without AI edits render
   at ffmpeg speed.
-- Face edits act on the most prominent face only.
+- Photo edits act on every face (up to 12); video edits act on the most prominent face only.
+- Edits never push a muscle past its natural range: a smile on a face that is already
+  smiling broadly changes little, and the report says so.
 - The learned models (AU decoder, pro retouch) were trained on non-commercial datasets,
   so this build is for personal / research use (see DATA.md).
 - Tested on frontal, evenly lit faces. Strong side views, heavy shadows, glasses and

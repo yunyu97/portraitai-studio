@@ -46,6 +46,7 @@ class FaceTracker:
     min_confidence: float = 0.5
     _lm: vision.FaceLandmarker = field(init=False, repr=False)
     _loose: "FaceTracker | None" = field(default=None, init=False, repr=False)
+    _multi: "FaceTracker | None" = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         opts = vision.FaceLandmarkerOptions(
@@ -112,10 +113,38 @@ class FaceTracker:
             side *= 0.6
         return []
 
+    def find_all(self, rgb: np.ndarray, max_faces: int = 12) -> list[FaceResult]:
+        """Every face in a photo (group shots), largest first. The detector is built for faces
+        that fill much of the frame, so besides a whole-image pass it searches overlapping tiles
+        of 1/2, 1/3 and 1/5 of the image; faces down to ~1/40 of the image width are found."""
+        if float(rgb[::8, ::8].std()) < 4:
+            return []
+        if self._multi is None:
+            self._multi = FaceTracker(num_faces=6, min_confidence=0.3)
+        h, w = rgb.shape[:2]
+
+        def detect(img, x0, y0):
+            ih, iw = img.shape[:2]
+            s = min(1.0, 960 / max(ih, iw))
+            if s < 1:
+                img = cv2.resize(img, (round(iw * s), round(ih * s)), interpolation=cv2.INTER_AREA)
+            return [_moved(f, 1 / s, x0, y0, (w, h)) for f in self._multi(np.ascontiguousarray(img))]
+
+        found = detect(rgb, 0, 0)
+        for frac in (1 / 2, 1 / 3, 1 / 5):
+            t = int(min(h, w, max(h, w) * frac))
+            if t < 96:
+                break
+            for y0 in sorted(set(np.r_[np.arange(0, h - t, t // 2), h - t].astype(int))):
+                for x0 in sorted(set(np.r_[np.arange(0, w - t, t // 2), w - t].astype(int))):
+                    found += detect(rgb[y0:y0 + t, x0:x0 + t], x0, y0)
+        return _dedupe(sorted(found, key=lambda f: -f.interocular))[:max_faces]
+
     def close(self):
         self._lm.close()
-        if self._loose is not None:
-            self._loose.close()
+        for t in (self._loose, self._multi):
+            if t is not None:
+                t.close()
 
 
 def _dedupe(faces: list[FaceResult]) -> list[FaceResult]:
