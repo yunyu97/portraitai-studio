@@ -36,7 +36,7 @@ def _sess():
 
 def _align_matrix(landmarks: np.ndarray, size: int = 512) -> np.ndarray:
     """2x3 affine from image to the FFHQ-aligned crop (same construction as the teacher's alignment)."""
-    from ..teacher.libreface import _LEFT_EYE, _LIPS, _RIGHT_EYE
+    from ..perception.landmark_groups import _LEFT_EYE, _LIPS, _RIGHT_EYE
     lm = landmarks[:, :2].astype(np.float64)
     eye_l, eye_r = lm[_RIGHT_EYE].mean(0), lm[_LEFT_EYE].mean(0)
     lips = lm[_LIPS]

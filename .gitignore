@@ -1,7 +1,17 @@
 .venv/
 __pycache__/
 *.pyc
-models/
+.Rhistory
+build/
+dist/
 output/
-test_media/
 data/
+# models: downloaded ones are fetched by scripts/download_models.py; the small trained ones are committed
+models/*
+!models/au_decoder_photo.npz
+!models/au_decoder_video.npz
+!models/retouch_unet.onnx
+!models/retouch_unet.pt
+test_media/*
+!test_media/sample_portrait.jpg
+!test_media/CREDITS.md

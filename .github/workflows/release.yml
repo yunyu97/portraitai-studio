@@ -1,0 +1,95 @@
+# Builds PortraitAI Studio for Windows and macOS (Apple Silicon + Intel), runs the built app's
+# self-test on each, and publishes a GitHub Release when a version tag is pushed:
+#   git tag v1.0.0 && git push origin v1.0.0
+# Can also be run by hand from the Actions tab (builds and tests only, no release).
+name: Build and release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: PortraitAIStudio-windows.zip
+          - os: macos-15            # Apple Silicon (M1-M4)
+            artifact: PortraitAIStudio-mac-apple-silicon.zip
+          - os: macos-15-intel      # Intel Macs
+            artifact: PortraitAIStudio-mac-intel.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (Intel Mac pins the last versions that support it)
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          if [ "${{ matrix.os }}" = "macos-15-intel" ]; then C="-c packaging/intel-mac-constraints.txt"; fi
+          python -m pip install -r requirements-app.txt "pyinstaller>=6.3" $C
+      - name: Download MediaPipe models
+        run: python scripts/download_models.py
+      - name: Build
+        run: python -m PyInstaller --noconfirm --clean PortraitAIStudio.spec
+      - name: Self-test the built app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/PortraitAIStudio/PortraitAIStudio.exe `
+               -ArgumentList '--selftest','test_media/sample_portrait.jpg','--report','selftest.json' -Wait -PassThru
+          Get-Content selftest.json
+          exit $p.ExitCode
+      - name: Self-test the built app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          dist/PortraitAIStudio.app/Contents/MacOS/PortraitAIStudio --selftest test_media/sample_portrait.jpg --report selftest.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest-${{ matrix.os }}
+          path: selftest.json
+      - name: Zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist/PortraitAIStudio -DestinationPath ${{ matrix.artifact }}
+      - name: Zip (macOS, keeps symlinks and permissions)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent dist/PortraitAIStudio.app ${{ matrix.artifact }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          pattern: PortraitAIStudio-*
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: PortraitAI Studio ${{ github.ref_name }}
+          files: out/*.zip
+          body: |
+            A local, anatomy-aware photo and video editor with the AI built in. Everything runs on your computer.
+
+            **Windows:** unzip `PortraitAIStudio-windows.zip` and run `PortraitAIStudio.exe` (keep the `_internal` folder next to it).
+            **macOS:** `PortraitAIStudio-mac-apple-silicon.zip` (M1–M4) or `PortraitAIStudio-mac-intel.zip`. Unzip and open the app.
+            The app isn't notarized by Apple yet: if macOS says it can't check it, click **OK**, then go to
+            **System Settings › Privacy & Security** and click **Open Anyway**.
+
+            **Free for personal, non-commercial use only** (the learned models were trained on non-commercial datasets; see README).
+            This build leaves out music stem separation (it needs PyTorch); BUILD.md explains how to build the full version.

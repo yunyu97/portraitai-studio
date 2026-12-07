@@ -38,6 +38,8 @@ After each AI edit the panel shows the **verification**: for every muscle asked,
 its anatomical distance moved (in SD of natural variation), whether the face tracker also
 reads it, which other muscles drifted, and whether anything outside the face changed.
 
+Help menu: **About** shows the version, the non-commercial notice and credits.
+
 File menu: open image, new canvas, add photos as layers, save/open project (`project.pai`
 folder: one PNG per layer, each photo's full-resolution original, plus JSON), and export
 the composite as JPG/PNG. Ctrl+Z undoes layer operations, moves and crops.

@@ -25,6 +25,27 @@ from .player import Player, Segment
 from .timeline import Clip, Timeline, probe
 
 
+REPO_URL = "https://github.com/yunyu97/portraitai-studio"
+
+
+def stems_available() -> bool:
+    """Stem separation needs PyTorch + Demucs, which the downloadable builds leave out (size)."""
+    import importlib.util
+    return all(importlib.util.find_spec(m) is not None for m in ("torch", "demucs"))
+
+
+ABOUT_TEXT = f"""<h3>PortraitAI Studio {{version}}</h3>
+<p>Local, anatomy-aware photo and video editing. Everything runs on your computer;
+nothing is uploaded.</p>
+<p><b>Free for personal, non-commercial use only.</b> The learned models were trained on
+datasets licensed for non-commercial use: RAVDESS (Livingstone &amp; Russo 2018, CC BY-NC-SA 4.0),
+LibreFace action-unit labels (USC Research License), and FFHQ / FFHQR
+(NVIDIA, CC BY-NC-SA 4.0; Shafaei et al. 2021).</p>
+<p>Face and segmentation models: Google MediaPipe (Apache-2.0). Video and audio: FFmpeg
+(LGPL/GPL), Qt / PySide6 (LGPL), librosa (ISC), ONNX Runtime (MIT).</p>
+<p>Source code and build instructions: <a href="{REPO_URL}">{REPO_URL}</a></p>"""
+
+
 def to_qimage(rgb: np.ndarray) -> QImage:
     rgb = np.ascontiguousarray(rgb)
     h, w = rgb.shape[:2]
@@ -1052,6 +1073,13 @@ class VideoTab(QWidget):
                   "Snapping cuts to beats...")
 
     def stems(self):
+        if not stems_available():
+            QMessageBox.information(
+                self, "Separate stems",
+                "Stem separation (vocals / drums / bass / other) is not included in this download: it needs "
+                "PyTorch, which would double the app's size.\n\nTo get it, build the full version from source "
+                f"(see BUILD.md at {REPO_URL}).")
+            return
         if not self.tl.music:
             return
         out_dir = Path(self.tl.music).with_suffix("").parent / (Path(self.tl.music).stem + "_stems")
@@ -1121,6 +1149,10 @@ class MainWindow(QMainWindow):
             if key:
                 a.setShortcut(key)
             a.triggered.connect(fn); m.addAction(a)
+        hm = self.menuBar().addMenu("&Help")
+        about = QAction("About PortraitAI Studio", self)
+        about.triggered.connect(self._about)
+        hm.addAction(about)
         e = self.menuBar().addMenu("&Edit")
         u = QAction("Undo", self); u.setShortcut(QKeySequence.Undo); u.triggered.connect(self.photo.undo); e.addAction(u)
         for text, key, tool in (("Pan / zoom tool", "H", "pan"), ("Move layer tool", "V", "move"), ("Crop tool", "C", "crop")):
@@ -1133,6 +1165,14 @@ class MainWindow(QMainWindow):
         p, _ = QFileDialog.getOpenFileName(self, "Open image", "", IMAGE_FILTER)
         if p:
             self.photo.open_image(p)
+
+    def _about(self):
+        from .. import __version__
+        box = QMessageBox(self)
+        box.setWindowTitle("About PortraitAI Studio")
+        box.setTextFormat(Qt.RichText)
+        box.setText(ABOUT_TEXT.replace("{version}", __version__))
+        box.exec()
 
     def _new(self):
         text, ok = QInputDialog.getText(self, "New canvas", "Size in pixels (width x height):", text="1920x1080")
@@ -1164,7 +1204,16 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    import sys
+    if "--selftest" in sys.argv:                     # used by the release workflow (see selftest.py)
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        args = sys.argv[sys.argv.index("--selftest") + 1:]
+        image = args[0] if args and not args[0].startswith("--") else None
+        report = args[args.index("--report") + 1] if "--report" in args else None
+        from .selftest import run
+        return run(image, report)
     app = QApplication.instance() or QApplication([])
+    app.setApplicationName("PortraitAI Studio")
     w = MainWindow()
     w.show()
     return app.exec()

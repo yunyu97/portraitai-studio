@@ -1,7 +1,27 @@
-# PortraitAI
+# PortraitAI Studio
 
-A local, anatomy-aware AI engine for portrait photo and video editing. It runs fully
-offline on an ordinary laptop (no NVIDIA GPU needed).
+A local, anatomy-aware AI photo and video editor for portraits. It runs fully offline on an
+ordinary laptop (no NVIDIA GPU needed): layers, crop, per-face AI edits that move real facial
+muscles, learned professional retouching, a video timeline with playback, and music tools.
+
+## Download
+
+Get the latest build from the [Releases page](https://github.com/yunyu97/portraitai-studio/releases/latest):
+
+| Platform | File |
+|---|---|
+| Windows 10/11 (64-bit) | `PortraitAIStudio-windows.zip`: unzip, run `PortraitAIStudio.exe` (keep `_internal` next to it) |
+| Mac with Apple Silicon (M1-M4) | `PortraitAIStudio-mac-apple-silicon.zip` |
+| Mac with Intel chip | `PortraitAIStudio-mac-intel.zip` |
+
+macOS: the app isn't notarized by Apple yet. If macOS says it can't check it, click **OK**, then open
+**System Settings › Privacy & Security** and click **Open Anyway**.
+
+The downloads leave out music **stem separation** (it needs PyTorch, which would double their size).
+[BUILD.md](BUILD.md) explains how to run from source or build the full version yourself.
+
+**Free for personal, non-commercial use only.** The learned models were trained on datasets licensed
+for non-commercial use (see [Licences](#licences)).
 
 The engine is built around facial muscle anatomy (FACS). It works out which muscles are
 active, how they move over time and which emotion they make, so that later editing tools
@@ -37,9 +57,8 @@ Start the app (photo layers + video timeline, AI built in; see [docs/APP.md](doc
 .venv\Scripts\python.exe -m portrait_ai.app
 ```
 
-The learned retouch needs `models/retouch_unet.onnx`, which is not committed: train it
-(Phase 4 in [docs/DATA.md](docs/DATA.md)) or copy it from a machine that has it. Everything
-else works without it.
+The trained models (`models/au_decoder_*.npz`, `models/retouch_unet.onnx`) are in the repository;
+`scripts/download_models.py` fetches the MediaPipe models.
 
 Edit a video (temporal smoothing, original audio kept):
 

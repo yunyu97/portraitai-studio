@@ -8,6 +8,7 @@
 | FFHQR, first 3,000 pairs (512 px retouched faces) | Shafaei et al., "AutoRetouch", WACV 2021; part 1 archive from the authors' UBC server | non-commercial research (dataset terms) | Phase 4 training targets |
 | FFHQ originals for the same 3,000 IDs | Karras et al. 2019 (NVIDIA); read by range request from the Hugging Face mirror `pravsels/FFHQ_1024` | CC BY-NC-SA 4.0 (images: their own licences) | Phase 4 training inputs |
 | Demucs `htdemucs` weights | Meta (facebookresearch/demucs), fetched on first stem separation | MIT | stem separation (runtime) |
+| `test_media/sample_portrait.jpg` | "Gray-haired man portrait (Unsplash)", Wikimedia Commons | CC0 1.0 | app self-test (committed) |
 | `test_media/portrait.jpg` | MediaPipe public sample image | for local testing | smoke tests |
 
 **Consequence:** the trained decoder (`models/au_decoder_*.npz`) is derived from LibreFace labels

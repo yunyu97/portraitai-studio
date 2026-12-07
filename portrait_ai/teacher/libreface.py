@@ -30,10 +30,7 @@ INTENSITY_AUS = [1, 2, 4, 5, 6, 9, 12, 15, 17, 20, 25, 26]      # DISFA
 DETECTION_AUS = [1, 2, 4, 6, 7, 10, 12, 14, 15, 17, 23, 24]     # BP4D
 
 # MediaPipe FACEMESH contours used by LibreFace's alignment
-_LEFT_EYE = [263, 249, 390, 373, 374, 380, 381, 382, 362, 466, 388, 387, 386, 385, 384, 398]
-_RIGHT_EYE = [33, 7, 163, 144, 145, 153, 154, 155, 133, 246, 161, 160, 159, 158, 157, 173]
-_LIPS = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 185, 40, 39, 37, 0, 267, 269, 270, 409,
-         78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 191, 80, 81, 82, 13, 312, 311, 310, 415]
+from ..perception.landmark_groups import _LEFT_EYE, _LIPS, _RIGHT_EYE  # noqa: E402,F401
 _MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 _STD = np.array([0.229, 0.224, 0.225], np.float32)
 

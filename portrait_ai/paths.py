@@ -1,7 +1,9 @@
 """Locations of model files and project folders."""
+import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+# In a packaged app (PyInstaller) the models are unpacked next to the code in sys._MEIPASS.
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 MODELS = ROOT / "models"
 
 FACE_LANDMARKER = MODELS / "face_landmarker.task"

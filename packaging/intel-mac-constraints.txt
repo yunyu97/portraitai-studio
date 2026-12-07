@@ -1,0 +1,8 @@
+# Intel Macs: the newest MediaPipe, ONNX Runtime and Numba no longer ship x86_64 macOS wheels.
+# These are the last versions that do (Python 3.12), plus the NumPy/OpenCV they work with.
+mediapipe==0.10.21
+onnxruntime==1.23.2
+numba==0.62.1
+llvmlite==0.45.1
+numpy<2
+opencv-contrib-python<4.11
