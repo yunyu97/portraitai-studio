@@ -693,22 +693,32 @@ class PhotoTab(QWidget):
             return l.rgb.copy(), "layer"
         return self.doc.flatten_below(l.id), "merged"
 
-    def _editor_for(self, rgb):
+    def _editor_for(self, rgb, layer: Layer | None = None, kind: str = "merged"):
         from ..edits.editor import PortraitEditor
         key = str(hash(rgb[::16, ::16].tobytes())) + str(rgb.shape)
         if key not in self._editors:
-            self._editors = {key: PortraitEditor(rgb)}   # keep one cached analysis
+            try:
+                self._editors = {key: PortraitEditor(rgb)}   # keep one cached analysis
+            except ValueError as e:
+                if "No face" not in str(e) or layer is None:
+                    raise
+                where = (f"the merged image up to layer '{layer.name}'" if kind == "merged"
+                         else f"layer '{layer.name}'")
+                hint = ("Select the layer that shows the face in the Layers list, or set "
+                        "'AI edits' to 'Everything visible up to the selected layer'."
+                        if kind != "merged" else "Make sure the face is visible and not tiny in the frame.")
+                raise ValueError(f"No face found in {where}. {hint}") from None
         return self._editors[key]
 
     def analyze(self):
         l = self.current()
         if l is None:
             return
-        rgb, _ = self._ai_input(l)
+        rgb, kind = self._ai_input(l)
 
         def work(progress):
             from .. import anatomy
-            ed = self._editor_for(rgb)
+            ed = self._editor_for(rgb, l, kind)
             emo = anatomy.emotions(anatomy.action_units(ed.face.blendshapes))
             lines = [f"LAYER: {l.name}",
                      "EMOTION: " + ", ".join(f"{k} {v:.2f}" for k, v in sorted(emo.items(), key=lambda kv: -kv[1])[:4])]
@@ -733,7 +743,7 @@ class PhotoTab(QWidget):
         recipe = self.recipe()
 
         def work(progress):
-            ed = self._editor_for(rgb)
+            ed = self._editor_for(rgb, l, kind)
             return ed.edit(recipe)
 
         def done(res):
@@ -766,7 +776,8 @@ class PhotoTab(QWidget):
         def fail(tb):
             self.apply_btn.setEnabled(True); self.analyze_btn.setEnabled(True)
             self.status.emit("Failed")
-            QMessageBox.warning(self, "AI edit failed", tb.splitlines()[-1] if tb else "error")
+            last = tb.strip().splitlines()[-1] if tb else "error"
+            QMessageBox.warning(self, "AI edit failed", last.split(": ", 1)[-1] if last.startswith("ValueError") else last)
         job.signals.done.connect(finish); job.signals.failed.connect(fail)
         self.pool.start(job)
 

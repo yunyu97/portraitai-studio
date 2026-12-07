@@ -103,9 +103,9 @@ class PortraitEditor:
     def __init__(self, rgb: np.ndarray):
         self.rgb = rgb
         self.tracker = FaceTracker()
-        faces = self.tracker(rgb)
+        faces = self.tracker.find(rgb)
         if not faces:
-            raise ValueError("No face found")
+            raise ValueError("No face found in this image")
         self.face = faces[0]
         self.seg = Segmenter()(rgb)
         self.decoder = AUDecoder.load("photo")
@@ -151,7 +151,7 @@ class PortraitEditor:
         return EditResult(img, report)
 
     def verify(self, edited: np.ndarray, requested: dict[str, float], check_background: bool = True) -> dict:
-        faces = self.tracker(edited)
+        faces = self.tracker.find(edited)
         if not faces:
             return {"face_found": False}
         # Warps change SHAPE. The geometric (blendshape rule) measurement is the direct check

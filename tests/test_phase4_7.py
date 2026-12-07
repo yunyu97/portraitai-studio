@@ -275,6 +275,23 @@ def test_video_player_plays_trim_and_timeline():
     assert abs(v.tl.clips[0].out_s - 1.5) < 0.1
 
 
+def test_face_search_finds_small_faces_and_nothing_in_flat_layers():
+    if not IMG.exists():
+        return SKIP
+    from portrait_ai.perception import FaceTracker
+    rgb = cv2.cvtColor(cv2.imread(str(IMG)), cv2.COLOR_BGR2RGB)
+    small = cv2.resize(rgb, None, fx=0.3, fy=0.3)                   # face ~50 px wide in a 4000 px photo
+    big = np.full((3000, 4000, 3), 110, np.uint8)
+    big[1800:1800 + small.shape[0], 2600:2600 + small.shape[1]] = small
+    tr = FaceTracker()
+    assert tr(big) == []                                             # the plain pass misses it
+    faces = tr.find(big)
+    assert len(faces) == 1
+    x, y = faces[0].landmarks[1, :2]
+    assert 2600 < x < 2600 + small.shape[1] and 1800 < y < 1800 + small.shape[0]
+    assert tr.find(np.full((800, 1200, 3), 255, np.uint8)) == []
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
