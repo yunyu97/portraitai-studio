@@ -889,6 +889,7 @@ class VideoTab(QWidget):
         self.pool, self.photo = pool, photo
         self.tl = Timeline()
         self.last_render: str | None = None
+        self._render_had_ai = False
         self.player = Player()
         self.play_mode = QComboBox()
         self.play_mode.addItems(["Selected clip (In to Out)", "Whole timeline, with music", "Rendered video"])
@@ -930,8 +931,33 @@ class VideoTab(QWidget):
             b = QPushButton(text); b.clicked.connect(fn); mb.addWidget(b)
         self.music_level, self.duck = slider(-30, 0, -8), slider(-30, 0, -12)
         self.music_level.valueChanged.connect(lambda v: self.player.set_music_gain(10 ** (v / 20)))
+        self.mix_mode = QComboBox()
+        self.mix_mode.addItems(["Background music (dips under speech)", "Beat-matched with the clips' own sound"])
+        self.mix_mode.setToolTip("Beat-matched: for clips with their own music (e.g. a guitar). The song is lined up "
+                                 "with the clips' beat, and nothing is lowered.")
+        self.tempo_mode = QComboBox()
+        self.tempo_mode.addItems(["Stretch the song to the clips' tempo", "Keep the song's tempo, line up the beats"])
+        self.match_btn = QPushButton("Match beats")
+        self.match_btn.setToolTip("Line the song up with the clips' beat now, so the timeline preview plays it aligned")
+        self.match_btn.clicked.connect(self.match_beats)
+        self.mix_mode.currentIndexChanged.connect(self._mix_mode_changed)
+        self.tempo_mode.currentIndexChanged.connect(self._mix_mode_changed)
+        self._matched: tuple | None = None          # (clip signature, aligned song wav) for the preview
         mf = QFormLayout(); mf.addRow("Music level (dB)", self.music_level); mf.addRow("Duck under speech (dB)", self.duck)
+        mf.addRow("Mix", self.mix_mode)
+        trow = QHBoxLayout(); trow.addWidget(self.tempo_mode, 1); trow.addWidget(self.match_btn)
+        mf.addRow("Tempo", trow)
+        self.nudge = QDoubleSpinBox()
+        self.nudge.setRange(-8, 8); self.nudge.setSingleStep(0.25); self.nudge.setDecimals(2); self.nudge.setSuffix(" beats")
+        self.nudge.setToolTip("Move the song later (+) or earlier (-) by whole or fractional beats. "
+                              "If the song's beat falls between the clips' beats, try +0.5.")
+        self.nudge.valueChanged.connect(self._nudged)
+        half = QPushButton("+½ beat"); half.clicked.connect(lambda: self.nudge.setValue(self.nudge.value() + 0.5))
+        nrow = QHBoxLayout(); nrow.addWidget(self.nudge, 1); nrow.addWidget(half)
+        self._nudge_widgets = (self.nudge, half)
+        mf.addRow("Nudge song", nrow)
         mv.addWidget(self.music_label); mv.addLayout(mb); mv.addLayout(mf)
+        self._mix_mode_changed()
 
         self.render_btn = QPushButton("Render video"); self.render_btn.clicked.connect(self.render)
         self.log = QPlainTextEdit(); self.log.setReadOnly(True)
@@ -980,18 +1006,31 @@ class VideoTab(QWidget):
             self._load_player()
 
     # ---- playback ----
+    def _clip_signature(self):
+        return (self.tl.music, self.tl.stretch_music, tuple((c.path, round(c.in_s, 3), round(c.duration, 3))
+                                                            for c in self.tl.clips), round(self.tl.music_nudge_beats, 3))
+
     def _load_player(self):
         """Give the player what the Play menu asks for: the selected clip, the whole timeline or the render."""
         mode = self.play_mode.currentIndex()
         if mode == 2 and self.last_render:
+            what = "mixed sound" + (" and AI edits" if self._render_had_ai else "")
             self.player.set_segments([Segment(self.last_render, 0.0, probe(self.last_render)["duration"])],
-                                     label=f"Rendered: {Path(self.last_render).name} (AI edits and mixed audio included)")
+                                     label=f"Rendered: {Path(self.last_render).name} ({what})")
         elif mode == 1:
             segs = [Segment(c.path, c.in_s, c.in_s + c.duration) for c in self.tl.clips]
-            self.player.set_segments(segs, music=self.tl.music, music_gain=10 ** (self.music_level.value() / 20),
-                                     label="Timeline preview: original clips in order" +
-                                           (", with music (ducking and AI edits appear in the render)" if self.tl.music
-                                            else " (AI edits appear in the render)"))
+            music, note = self.tl.music, ""
+            if self.tl.music and self.tl.music_mode == "beat_mix":
+                if self._matched and self._matched[0] == self._clip_signature():
+                    music, note = self._matched[1], ", song beat-matched to the clips"
+                else:
+                    note = ", song not yet beat-matched (press Match beats)"
+            elif self.tl.music:
+                note = ", with music (it dips under speech in the render)"
+            if any(c.recipe for c in self.tl.clips):
+                note += "; AI edits appear in the render"
+            self.player.set_segments(segs, music=music, music_gain=10 ** (self.music_level.value() / 20),
+                                     label="Timeline preview: clips in order" + note)
         else:
             c = self._clip()
             segs = [Segment(c.path, c.in_s, c.in_s + c.duration)] if c else []
@@ -1051,6 +1090,58 @@ class VideoTab(QWidget):
             if self.play_mode.currentIndex() == 1:
                 self._load_player()
 
+    def _mix_mode_changed(self, *_):
+        beat = self.mix_mode.currentIndex() == 1
+        self.tl.music_mode = "beat_mix" if beat else "background"
+        self.tl.stretch_music = self.tempo_mode.currentIndex() == 0
+        self.duck.setEnabled(not beat)
+        self.tempo_mode.setEnabled(beat)
+        self.match_btn.setEnabled(beat)
+        for w_ in getattr(self, "_nudge_widgets", ()):
+            w_.setEnabled(beat)
+        self.tl.music_nudge_beats = self.nudge.value() if hasattr(self, "nudge") else 0.0
+        if self.play_mode.currentIndex() == 1:
+            self._load_player()
+
+    def _nudged(self, v):
+        self.tl.music_nudge_beats = float(v)
+        if self._matched and self._matched[0][:3] == self._clip_signature()[:3] and getattr(self.tl, "_match_cache", None):
+            shift = self.tl.renudge(self._matched[1])
+            self._matched = (self._clip_signature(), self._matched[1])
+            self.log.appendPlainText(f"Song nudged {v:+.2f} beats (starts {shift:+.2f} s into the song).")
+            if self.play_mode.currentIndex() == 1:
+                t = self.player.now()
+                self._load_player()
+                self.player.seek(t)
+
+    def match_beats(self):
+        if not self.tl.music or not self.tl.clips:
+            self.log.appendPlainText("Beat matching needs clips and a song.")
+            return
+        import tempfile
+        sig = self._clip_signature()
+        wav = Path(tempfile.mkdtemp(prefix="portrait_match_")) / "matched_song.wav"
+
+        def work(progress):
+            return self.tl.match_music(44100, wav)
+
+        def done(r):
+            self._matched = (sig, str(wav))
+            how = (f"stretched x{r['rate']:.3f}" if r["rate"] != 1.0 else "original tempo")
+            start = (f"starts {r['shift_s']:.2f} s into the song" if r["shift_s"] >= 0
+                     else f"starts {-r['shift_s']:.2f} s after the video")
+            lines = [f"Beat match: clips {r['tempo_base']} BPM, song {r['tempo_song']} BPM ({how}); song {start}"
+                     + (f" (nudged {r['nudge_beats']:+.2f} beats)" if r['nudge_beats'] else "") + ". "
+                     f"Keys: clips {r['keys'][0]}, song {r['keys'][1]}"
+                     + (" (compatible)." if r["keys_compatible"] else ".")]
+            lines += [f"  Note: {w}" for w in r["warnings"]]
+            self.log.appendPlainText("\n".join(lines))
+            if self.play_mode.currentIndex() == 1:
+                self._load_player()
+            else:
+                self.play_mode.setCurrentIndex(1)
+        self._run(work, done, "Matching the song to the clips' beat...")
+
     def analyze_music(self):
         if not self.tl.music:
             return
@@ -1102,11 +1193,14 @@ class VideoTab(QWidget):
             if not out:
                 return
         self.tl.music_level_db, self.tl.duck_db = self.music_level.value(), self.duck.value()
+        self._mix_mode_changed()
         self.player.pause()
+        had_ai = any(c.recipe for c in self.tl.clips)
 
         def done(info):
             self.log.appendPlainText(f"Rendered: {json.dumps(info)}")
             self.last_render = str(out)
+            self._render_had_ai = had_ai
             self.play_mode.model().item(2).setEnabled(True)
             if self.play_mode.currentIndex() == 2:
                 self._load_player()
@@ -1214,6 +1308,10 @@ def main():
         return run(image, report)
     app = QApplication.instance() or QApplication([])
     app.setApplicationName("PortraitAI Studio")
+    from .. import paths
+    icon = paths.ROOT / "packaging" / "icon.png"
+    if icon.exists():
+        app.setWindowIcon(QIcon(str(icon)))
     w = MainWindow()
     w.show()
     return app.exec()

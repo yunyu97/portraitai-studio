@@ -58,6 +58,44 @@ class Timeline:
     music: str | None = None
     music_level_db: float = -8.0
     duck_db: float = -12.0
+    # "background": music under the clips, lowered while someone speaks (ducking).
+    # "beat_mix": the song is lined up with the beat of the clips' own sound (e.g. a guitar), no ducking.
+    music_mode: str = "background"
+    stretch_music: bool = True          # beat_mix: stretch the song to the clips' tempo (else keep its tempo)
+    music_nudge_beats: float = 0.0      # beat_mix: move the song later (+) or earlier (-) by this many beats
+
+    def clips_audio(self, sr: int = 44100) -> np.ndarray:
+        """The clips' own sound, trimmed and laid end to end (mono; silence where a clip has none)."""
+        ff = ffmpeg_exe()
+        parts = []
+        for c in self.clips:
+            dur = c.duration
+            raw = subprocess.run([ff, "-v", "error", "-ss", f"{c.in_s:.3f}", "-t", f"{dur:.3f}", "-i", c.path,
+                                  "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"], capture_output=True).stdout
+            y = np.frombuffer(raw, np.float32)
+            n = int(round(dur * sr))
+            parts.append(np.pad(y, (0, max(0, n - len(y))))[:n])
+        return np.concatenate(parts) if parts else np.zeros(0, np.float32)
+
+    def match_music(self, sr: int = 44100, out_wav: str | Path | None = None) -> dict:
+        """Beat-match the song to the clips' sound. Writes the aligned song (WAV, starts with the video)
+        to out_wav if given. Returns the analysis without the audio."""
+        from .. import audio
+        base = self.clips_audio(sr)
+        song, _ = audio.load(self.music, sr)
+        r = audio.beat_match(base, song, sr, stretch=self.stretch_music, nudge_beats=self.music_nudge_beats)
+        self._match_cache = (r["stretched"], r["auto_shift_s"], r["beat_s"], len(base), sr)
+        if out_wav:
+            audio.save(out_wav, r["song"], sr)
+        return {k: v for k, v in r.items() if k not in ("song", "stretched")}
+
+    def renudge(self, out_wav: str | Path) -> float:
+        """Re-place the last matched song with the current nudge, without re-analysing (instant)."""
+        from .. import audio
+        stretched, auto_shift, beat, n, sr = self._match_cache
+        shift = auto_shift - self.music_nudge_beats * beat
+        audio.save(out_wav, audio.place_song(stretched, shift, n, sr), sr)
+        return shift
 
     def cut_times(self) -> list[float]:
         t, cuts = 0.0, []
@@ -71,7 +109,11 @@ class Timeline:
         if not self.music or len(self.clips) < 2:
             return []
         from .. import audio
-        y, sr = audio.load(self.music, 22050)
+        if self.music_mode == "beat_mix":             # snap to the song's beats as it will be heard (aligned)
+            y = self.match_and_load(22050)
+            sr = 22050
+        else:
+            y, sr = audio.load(self.music, 22050)
         _, beats = audio.track_beats(y, sr)
         snapped = audio.snap_to_beats(self.cut_times(), list(beats), max_shift)
         start = 0.0
@@ -81,6 +123,12 @@ class Timeline:
             start += c.duration
         return snapped
 
+    def match_and_load(self, sr: int) -> np.ndarray:
+        from .. import audio
+        base = self.clips_audio(sr)
+        song, _ = audio.load(self.music, sr)
+        return audio.beat_match(base, song, sr, stretch=self.stretch_music, nudge_beats=self.music_nudge_beats)["song"]
+
     # ---- persistence ---------------------------------------------------------------
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=1)
@@ -89,7 +137,8 @@ class Timeline:
     def from_json(cls, s: str) -> "Timeline":
         d = json.loads(s)
         d["clips"] = [Clip(**c) for c in d["clips"]]
-        return cls(**d)
+        known = cls.__dataclass_fields__
+        return cls(**{k: v for k, v in d.items() if k in known and not k.startswith("_")})
 
     # ---- render --------------------------------------------------------------------
     def render(self, out: str | Path, progress=print) -> dict:
@@ -128,7 +177,15 @@ class Timeline:
         # audio: clip sound + ducked music, normalised
         sr = 44100
         voice, _ = audio.load(joined, sr)
-        if self.music:
+        if self.music and self.music_mode == "beat_mix":
+            progress("beat-matching the song to the clips' sound")
+            music, _ = audio.load(self.music, sr)
+            r = audio.beat_match(voice, music, sr, stretch=self.stretch_music, nudge_beats=self.music_nudge_beats)
+            mixed = audio.normalize(voice + r["song"] * 10 ** (self.music_level_db / 20), sr, -16.0)
+            info["music"] = Path(self.music).name
+            info["beat_match"] = {k: r[k] for k in ("tempo_song", "tempo_base", "rate", "shift_s", "nudge_beats",
+                                                     "keys", "aligned")}
+        elif self.music:
             progress("mixing music")
             music, _ = audio.load(self.music, sr)
             if len(music) < len(voice):

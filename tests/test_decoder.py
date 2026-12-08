@@ -29,7 +29,10 @@ def test_merge_keeps_asymmetry_and_rule_only_aus():
 
 
 def test_flip_permutation_is_an_involution():
-    from train_decoder import flip_permutation
+    try:
+        from train_decoder import flip_permutation
+    except ImportError:                                  # training script needs requirements-train.txt
+        return SKIP
     names = ["bs:eyeBlinkLeft", "bs:eyeBlinkRight", "bs:jawOpen", "geo:eye_open_R", "geo:eye_open_L",
              "geo:brow_gap", "rule:AU12"]
     p = flip_permutation(names)
@@ -47,7 +50,7 @@ def test_quantile_calibration_is_monotone():
 
 def test_decoder_on_sample_portrait():
     d = AUDecoder.load("photo")
-    img = ROOT / "test_media" / "portrait.jpg"
+    img = ROOT / "test_media" / "portrait.jpg"          # a broadly smiling face (not in the repository)
     if d is None or not img.exists():
         return SKIP
     import cv2

@@ -99,10 +99,21 @@ def track_beats(y: np.ndarray, sr: int) -> tuple[float, np.ndarray]:
     tempo, beats = librosa.beat.beat_track(onset_envelope=env, sr=sr, hop_length=hop, units="time")
     beats = np.asarray(beats)
     if len(beats) >= 4:
-        # librosa's global tempo is quantised (117.5 vs 120 at 22 kHz); the beats themselves are
-        # placed accurately, so report the tempo implied by their median spacing
-        return float(60.0 / np.median(np.diff(beats))), beats
+        return 60.0 / beat_period(beats), beats
     return float(np.atleast_1d(tempo)[0]), beats
+
+
+def beat_period(beats: np.ndarray) -> float:
+    """Seconds per beat from a straight-line fit through all beat times. Each beat is quantised to the
+    analysis hop (23 ms at 22 kHz), so the median spacing can be off by 2%; the fit averages that out
+    and also bridges a missed or extra beat."""
+    b = np.asarray(beats, float)
+    p0 = float(np.median(np.diff(b)))
+    k = np.round((b - b[0]) / p0)
+    keep = np.abs(b - (b[0] + k * p0)) < 0.35 * p0
+    if keep.sum() < 3:
+        return p0
+    return float(np.polyfit(k[keep], b[keep], 1)[0])
 
 
 def analyze_music(y: np.ndarray, sr: int) -> dict:
@@ -224,3 +235,173 @@ def separate_stems(y: np.ndarray, sr: int, model: str = "htdemucs") -> dict[str,
         import librosa
         stems = {k: np.stack([librosa.resample(c, orig_sr=net.samplerate, target_sr=sr) for c in v]) for k, v in stems.items()}
     return stems
+
+
+# ------------------------------------------------------------------ beat-matched mixing
+_SCALES = {"major": [0, 2, 4, 5, 7, 9, 11], "minor": [0, 2, 3, 5, 7, 8, 10]}
+
+
+def _scale_notes(key: str) -> set[int]:
+    tonic, mode = key.split()
+    return {(KEYS.index(tonic) + s) % 12 for s in _SCALES[mode]}
+
+
+def keys_compatible(key_a: str, key_b: str) -> tuple[bool, int]:
+    """Two keys sound fine together when their scales share at least 6 of 7 notes
+    (same key, relative major/minor, or one step round the circle of fifths)."""
+    shared = len(_scale_notes(key_a) & _scale_notes(key_b))
+    return shared >= 6, shared
+
+
+def _pulse(y: np.ndarray, sr: int, hop: int) -> np.ndarray:
+    """Onset envelope with the low band (kick, bass, a guitar's root notes) counted twice: the main beat is
+    carried by the low end, while hi-hats and off-beat chords sit between beats."""
+    import librosa
+    full = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop)
+    low = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop, n_mels=32, fmax=250)
+    return full / (full.max() + 1e-9) + 2 * low / (low.max() + 1e-9)
+
+
+def beat_grid(y: np.ndarray, sr: int) -> tuple[float, float, float]:
+    """A steady beat grid fitted to the onsets: (period s, first-beat time s, confidence 0..1).
+
+    The beat tracker's own beat times sit on a coarse tempo grid; for lining two recordings up we
+    need the period to ~0.1%. Every onset votes with its strength for each candidate period near the
+    tracker's estimate (phase-locking value); the best period and its phase define the grid."""
+    import librosa
+    hop = 128
+    env = _pulse(y, sr, hop)
+    env = np.maximum(env - np.median(env), 0)
+    t = np.arange(len(env)) * hop / sr
+    tempo0, beats0 = track_beats(y, sr)
+    p0 = 60.0 / tempo0
+    periods = p0 * np.linspace(0.94, 1.06, 481)
+    ph = np.exp(2j * np.pi * t[None, :] / periods[:, None])
+    plv = np.abs(ph @ env) / (env.sum() + 1e-9)
+    i = int(np.argmax(plv))
+    p = float(periods[i])
+    phase = float(np.angle(ph[i] @ env))
+    first = (phase / (2 * np.pi) * p) % p
+    return p, first, float(plv[i])
+
+
+def _grid(period: float, first: float, length_s: float) -> np.ndarray:
+    return first + period * np.arange(int(max(0.0, length_s - first) / period) + 1)
+
+
+def _alignment(base_beats: np.ndarray, song_beats: np.ndarray, shift: float, tol: float = 0.06) -> float:
+    """Fraction of base beats that have a song beat within `tol` s, when song time = timeline time + shift."""
+    if len(base_beats) == 0 or len(song_beats) == 0:
+        return 0.0
+    moved = song_beats - shift
+    idx = np.clip(np.searchsorted(moved, base_beats), 1, len(moved) - 1)
+    near = np.minimum(np.abs(moved[idx] - base_beats), np.abs(moved[idx - 1] - base_beats))
+    return float(np.mean(near <= tol))
+
+
+def place_song(song: np.ndarray, shift_s: float, n: int, sr: int) -> np.ndarray:
+    """The song as heard under the video: skip shift_s seconds of it (negative = start later), length n."""
+    s0 = int(round(shift_s * sr))
+    y = song[s0:] if s0 >= 0 else np.concatenate([np.zeros(-s0, np.float32), song])
+    return np.pad(y, (0, max(0, n - len(y))))[:n].astype(np.float32)
+
+
+def beat_match(base: np.ndarray, song: np.ndarray, sr: int, stretch: bool = True,
+               max_stretch: float = 0.25, quality_stretch: float = 0.08, nudge_beats: float = 0.0) -> dict:
+    """Line a song up with the beat of another recording (e.g. a guitar in the video).
+
+    stretch=True : time-stretch the song to the base recording's tempo, then align the beats.
+    stretch=False: keep the song's own tempo; shift it so that as many beats as possible coincide.
+    Returns {"song": aligned mono song, same length as base, "shift_s": seconds skipped at the song's
+    start (negative = song starts later), "rate", "tempo_base", "tempo_song", "aligned" (fraction of the
+    base's beats with a song beat within 60 ms), "keys", "keys_compatible", "warnings"}."""
+    import librosa
+    base = base.mean(0) if base.ndim == 2 else base
+    song = song.mean(0) if song.ndim == 2 else song
+    n = len(base)
+    loud = np.abs(base).max() > 1e-3
+    pb, fb, cb = beat_grid(base, sr) if loud else (0.5, 0.0, 0.0)
+    ps, fs, cs = beat_grid(song, sr)
+    tb, ts = 60.0 / pb, 60.0 / ps
+    bb, bs = _grid(pb, fb, n / sr), _grid(ps, fs, len(song) / sr)
+    out = {"tempo_base": round(tb, 1), "tempo_song": round(ts, 1), "rate": 1.0, "warnings": [],
+           "beat_confidence": (round(cb, 2), round(cs, 2))}
+    if not loud or cb < 0.15 or len(bb) < 4:
+        out["warnings"].append("The clips' own sound has no clear beat, so the song simply starts with the video.")
+        out.update(song=np.pad(song, (0, max(0, n - len(song))))[:n], shift_s=0.0, aligned=0.0)
+        _add_keys(out, base, song, sr)
+        return out
+
+    if stretch:
+        # pick the tempo relation closest to 1 (beat trackers sometimes report half or double tempo)
+        rate = min((tb / ts * k for k in (0.5, 1.0, 2.0)), key=lambda r: abs(np.log(r)))
+        if abs(rate - 1) > max_stretch:
+            out["warnings"].append(
+                f"Tempos too far apart to stretch cleanly ({ts:.0f} vs {tb:.0f} BPM): kept the song's tempo instead.")
+        else:
+            if abs(rate - 1) > quality_stretch:
+                out["warnings"].append(f"The song is stretched by {100 * (rate - 1):+.0f}%; "
+                                       "stretches beyond about 8% can sound a little smeared.")
+            if abs(rate - 1) > 0.002:
+                song = librosa.effects.time_stretch(song, rate=rate).astype(np.float32)
+                bs = bs / rate
+            out["rate"] = round(float(rate), 4)
+
+    # shift: match the whole rhythm pattern (onset envelopes), not just beat positions; hi-hats between
+    # beats line up at half-beat shifts too, so beat grids alone cannot tell on-beat from off-beat
+    from scipy.signal import fftconvolve
+    hop = 256
+    song_len = len(song) / sr
+    max_skip = max(0.0, min(song_len - 1.0, 30.0))
+    eb, es = _pulse(base, sr, hop), _pulse(song, sr, hop)
+    eb = (eb - eb.mean()) / (eb.std() + 1e-9)
+    es = (es - es.mean()) / (es.std() + 1e-9)
+    xc = fftconvolve(es, eb[::-1], mode="full")          # xc[k + len(eb) - 1] = sum_t eb[t] * es[t + k]
+    lags = np.arange(-len(eb) + 1, len(es))
+    lag_s = lags * hop / sr
+    full = max(0.0, (len(es) - len(eb)) * hop / sr)        # shifts where the song covers the whole video
+    ok = (lag_s >= -0.75) & (lag_s <= max(min(max_skip, full), 0.0))
+    score = np.where(ok, xc / len(eb), -np.inf)
+    score = score - 1e-3 * np.abs(lag_s)                   # tie-break: prefer starting near the song's start
+    shift = float(lag_s[int(np.argmax(score))])
+    # refine to ~5 ms around it
+    best, best_v = shift, -np.inf
+    for d in np.arange(shift - 0.02, shift + 0.0201, 0.0025):
+        frac = d * sr / hop
+        k0 = int(np.floor(frac)); w = frac - k0
+        v = 0.0
+        for k, wt in ((k0, 1 - w), (k0 + 1, w)):
+            a = eb[max(0, -k):]; b = es[max(0, k):]; m = min(len(a), len(b))
+            v += wt * (float(np.dot(a[:m], b[:m])) / max(m, 1) if m > 0 else 0.0)
+        if v > best_v:
+            best, best_v = float(d), v
+    shift = best
+    auto_shift = shift
+    shift = shift - nudge_beats * pb                     # nudge > 0: the song comes later by that many beats
+    out.update(song=place_song(song, shift, n, sr), stretched=song, shift_s=round(shift, 3),
+               auto_shift_s=round(auto_shift, 3), beat_s=round(pb, 4), nudge_beats=nudge_beats,
+               aligned=round(_alignment(bb, bs, shift), 3))
+    out["warnings"].append("The tempo match is exact, but which beat counts as 'the' beat can differ between "
+                           "instruments: listen to the preview, and if the song sits between the clips' beats, "
+                           "nudge it by half a beat.")
+    if not stretch and abs(tb / ts - 1) > 0.02 and min(abs(np.log(tb / ts * k)) for k in (0.5, 1, 2)) > 0.02:
+        out["warnings"].append(f"Different tempos ({ts:.0f} vs {tb:.0f} BPM): beats line up at the start and drift "
+                               "apart later. Choose 'Stretch' to keep them together.")
+    _add_keys(out, base, song, sr)
+    return out
+
+
+def _add_keys(out: dict, base, song, sr):
+    out.update(_key_info(base, song, sr))
+    if out.get("key_warning"):
+        out["warnings"].append(out["key_warning"])
+
+
+def _key_info(base: np.ndarray, song: np.ndarray, sr: int) -> dict:
+    kb, ks = estimate_key(base, sr)[0], estimate_key(song, sr)[0]
+    ok, shared = keys_compatible(kb, ks)
+    info = {"keys": (kb, ks), "keys_compatible": ok}
+    if not ok:
+        info["key_warning"] = (f"Keys may clash: the clips sound like {kb}, the song like {ks} "
+                               f"(their scales share {shared} of 7 notes).")
+    return info

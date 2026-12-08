@@ -16,6 +16,7 @@ NAME = "PortraitAIStudio"
 models = ["face_landmarker.task", "pose_landmarker_lite.task", "selfie_multiclass_256x256.tflite",
           "au_decoder_photo.npz", "au_decoder_video.npz", "retouch_unet.onnx"]
 datas = [(os.path.join("models", m), "models") for m in models]
+datas += [("packaging/icon.png", "packaging")]                  # window / taskbar icon
 datas += collect_data_files("mediapipe")
 datas += collect_data_files("librosa")
 datas += collect_data_files("imageio_ffmpeg", include_py_files=False)   # bundled ffmpeg binary
@@ -44,5 +45,5 @@ coll = COLLECT(exe, a.binaries, a.datas, name=NAME)
 if sys.platform == "darwin":
     app = BUNDLE(coll, name=f"{NAME}.app", icon=icon, bundle_identifier="io.github.yunyu97.portraitai",
                  info_plist={"CFBundleName": "PortraitAI Studio", "CFBundleDisplayName": "PortraitAI Studio",
-                             "CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "1.0.0",
+                             "CFBundleShortVersionString": "1.1.0", "CFBundleVersion": "1.1.0",
                              "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "12.0"})

@@ -18,6 +18,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 SKIP = "skip"
 CLIP = ROOT / "data" / "ravdess" / "videos" / "01-01-01-01-01-01-08.mp4"
 IMG = ROOT / "test_media" / "faces" / "neutral_a08.png"
+if not IMG.exists():                       # the repository ships a CC0 portrait instead of the RAVDESS frames
+    IMG = ROOT / "test_media" / "sample_portrait.jpg"
+SECOND = ROOT / "test_media" / "faces" / "happy_a03.png"
+if not SECOND.exists():
+    SECOND = IMG
 
 
 # ---------------------------------------------------------------- audio
@@ -209,7 +214,7 @@ def test_app_edits_each_photo_layer_separately_and_crops():
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     from portrait_ai.app.main_window import MainWindow
-    second = ROOT / "test_media" / "faces" / "happy_a03.png"
+    second = SECOND
     w = MainWindow()
     t = w.photo
     t.new_canvas(1600, 600)
@@ -293,7 +298,7 @@ def test_face_search_finds_small_faces_and_nothing_in_flat_layers():
 
 
 def test_group_editor_edits_every_face_and_nothing_else():
-    a, b = ROOT / "test_media" / "faces" / "neutral_a08.png", ROOT / "test_media" / "faces" / "happy_a03.png"
+    a, b = IMG, SECOND
     if not (a.exists() and b.exists()):
         return SKIP
     from portrait_ai.edits.editor import EditRecipe, GroupEditor
@@ -309,6 +314,108 @@ def test_group_editor_edits_every_face_and_nothing_else():
     diff = np.abs(res.image.astype(int) - group.astype(int)).max(2)
     assert diff[:, :1800].max() > 0 and diff[:, 1800:].max() > 0     # both people changed
     assert all(f["verify"]["requested"]["AU12"]["ok"] for f in res.report["per_face"])
+
+
+# ---------------------------------------------------------------- v1.1: beat-matched mixing
+def _plucks(bpm, seconds, notes, start=0.0, sr=22050, seed=0):
+    """Plucked notes on every beat (a stand-in for a guitar or a song)."""
+    y = np.zeros(int(seconds * sr), np.float32)
+    rng = np.random.default_rng(seed)
+    k = 0
+    while start + k * 60 / bpm < seconds - 0.5:
+        i = int((start + k * 60 / bpm) * sr)
+        t = np.arange(int(0.4 * sr)) / sr
+        f = notes[k % len(notes)]
+        y[i:i + len(t)] += (np.sin(2 * np.pi * f * t) + 0.5 * np.sin(4 * np.pi * f * t)) * np.exp(-t / 0.12)
+        y[i:i + 300] += 0.6 * rng.standard_normal(300) * np.exp(-np.arange(300) / 60)
+        k += 1
+    return (y / np.abs(y).max() * 0.8).astype(np.float32)
+
+
+A_MINOR, C_MAJOR = [220.0, 261.63, 329.63, 196.0], [261.63, 329.63, 392.0, 349.23]
+
+
+def _onsets_on_beats(y, beats, sr=22050):
+    import librosa
+    on = librosa.onset.onset_detect(y=y, sr=sr, units="time", hop_length=128)
+    return float(np.mean([np.min(np.abs(on - b)) < 0.04 for b in beats])) if len(on) else 0.0
+
+
+def test_beat_match_stretch_and_keep():
+    from portrait_ai import audio
+    guitar = _plucks(120, 16, A_MINOR)
+    true_beats = np.arange(0, 15.5, 0.5)
+    r = audio.beat_match(guitar, _plucks(112, 30, C_MAJOR, start=0.2, seed=2), 22050, stretch=True)
+    assert abs(r["rate"] - 120 / 112) < 0.003, r["rate"]                    # tempo matched to 0.3%
+    assert _onsets_on_beats(r["song"], true_beats) > 0.85                    # the song's notes land on the beats
+    r = audio.beat_match(guitar, _plucks(120, 30, C_MAJOR, start=0.37, seed=1), 22050, stretch=False)
+    assert r["rate"] == 1.0 and r["aligned"] > 0.95
+    assert _onsets_on_beats(r["song"], true_beats) > 0.9
+    r = audio.beat_match(guitar, _plucks(112, 30, C_MAJOR, seed=2), 22050, stretch=False)
+    assert any("drift" in w for w in r["warnings"])                          # different tempo kept: warned
+    song = _plucks(120, 30, C_MAJOR, start=0.37, seed=1)
+    r0 = audio.beat_match(guitar, song, 22050, stretch=False)
+    r1 = audio.beat_match(guitar, song, 22050, stretch=False, nudge_beats=0.5)   # half a beat later
+    assert abs((r0["shift_s"] - r1["shift_s"]) - 0.5 * r0["beat_s"]) < 0.002
+
+
+def test_keys_compatible():
+    from portrait_ai import audio
+    assert audio.keys_compatible("A minor", "C major")[0]                    # relative keys
+    assert audio.keys_compatible("C major", "G major")[0]                    # neighbours on the circle of fifths
+    assert not audio.keys_compatible("A minor", "F# major")[0]
+
+
+def test_timeline_beat_mix_render_has_no_ducking():
+    from portrait_ai import audio
+    from portrait_ai.app.timeline import Timeline, Clip, ffmpeg_exe, probe
+    import subprocess
+    sr = 44100
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        audio.save(tmp / "guitar.wav", _plucks(120, 8, A_MINOR, sr=sr), sr)
+        clip = tmp / "guitar.mp4"
+        subprocess.run([ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=gray:s=320x240:r=15",
+                        "-i", str(tmp / "guitar.wav"), "-t", "8", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", str(clip)], check=True)
+        audio.save(tmp / "song.wav", _plucks(112, 20, C_MAJOR, start=0.2, sr=sr, seed=2), sr)
+        tl = Timeline(width=320, height=240, fps=15, clips=[Clip(str(clip), 0.0, 4.0), Clip(str(clip), 4.0, 8.0)],
+                      music=str(tmp / "song.wav"), music_level_db=0.0, music_mode="beat_mix", stretch_music=True)
+        info = tl.render(tmp / "out.mp4", progress=lambda m: None)
+        bm = info["beat_match"]
+        assert abs(bm["rate"] - 120 / 112) < 0.005 and bm["aligned"] > 0.8, bm
+        y, _ = audio.load(tmp / "out.mp4", sr)
+        level = [float(np.sqrt(np.mean(y[i * sr:(i + 1) * sr] ** 2))) for i in range(1, 7)]
+        assert max(level) / min(level) < 2.0, level                          # steady: the song is never ducked
+        assert abs(probe(tmp / "out.mp4")["duration"] - 8.0) < 0.3
+        t2 = Timeline.from_json(tl.to_json())                                 # new settings survive save/load
+        assert t2.music_mode == "beat_mix" and t2.stretch_music
+
+
+def test_app_mix_controls_and_honest_labels():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from portrait_ai.app.main_window import MainWindow
+    w = MainWindow()
+    v = w.video
+    assert v.duck.isEnabled() and not v.tempo_mode.isEnabled()
+    v.mix_mode.setCurrentIndex(1)
+    assert v.tl.music_mode == "beat_mix" and not v.duck.isEnabled() and v.tempo_mode.isEnabled()
+    v.tempo_mode.setCurrentIndex(1)
+    assert v.tl.stretch_music is False
+    assert v.nudge.isEnabled()
+    v.nudge.setValue(0.5)
+    assert v.tl.music_nudge_beats == 0.5
+    v.last_render, v._render_had_ai = str(ROOT / "test_media" / "sample_portrait.jpg"), False
+    import portrait_ai.app.main_window as mw
+    mw.probe = lambda p: {"duration": 1.0}
+    v.play_mode.model().item(2).setEnabled(True)
+    v.play_mode.setCurrentIndex(2)
+    assert "AI" not in v.player.label.text()                                   # nothing AI-edited: not claimed
+    v._render_had_ai = True
+    v._load_player()
+    assert "AI edits" in v.player.label.text()
 
 
 if __name__ == "__main__":

@@ -20,6 +20,8 @@ macOS: the app isn't notarized by Apple yet. If macOS says it can't check it, cl
 The downloads leave out music **stem separation** (it needs PyTorch, which would double their size).
 [BUILD.md](BUILD.md) explains how to run from source or build the full version yourself.
 
+What's new: see [CHANGELOG.md](CHANGELOG.md) (1.1: beat-matched music mixing).
+
 **Free for personal, non-commercial use only.** The learned models were trained on datasets licensed
 for non-commercial use (see [Licences](#licences)).
 

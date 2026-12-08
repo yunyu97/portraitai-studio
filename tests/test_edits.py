@@ -19,6 +19,8 @@ from portrait_ai.perception import FaceTracker, Segmenter  # noqa: E402
 
 SKIP = "skip"
 IMG = ROOT / "test_media" / "portrait.jpg"
+if not IMG.exists():
+    IMG = ROOT / "test_media" / "sample_portrait.jpg"   # CC0 portrait shipped in the repository
 _cache = {}
 
 
