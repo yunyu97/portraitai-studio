@@ -99,10 +99,26 @@ def test_smile_warp_lifts_mouth_corners():
     c = setup()
     if c is None:
         return SKIP
-    out = warp.warp_image(c["rgb"], c["face"], warp.au_displacements(c["face"], {"AU12": 0.6}))
+    out = warp.apply_expression(c["rgb"], c["face"], {"AU12": 0.6})
     g0 = geometry.geometric_features(c["face"])
     g1 = geometry.geometric_features(FaceTracker()(out)[0])
     assert g1["corner_lift_R"] > g0["corner_lift_R"] and g1["corner_lift_L"] > g0["corner_lift_L"]
+
+
+def test_smile_keeps_lip_thickness_and_leaves_eyes_alone():
+    c = setup()
+    if c is None:
+        return SKIP
+    f = c["face"]
+    P = f.landmarks[:, :2]
+    dx, dy = warp.smile_displacement(f, 0.8, 0.56, P[:, 0], P[:, 1])
+    d = np.hypot(dx, dy) / f.interocular
+    assert d[13] < 0.01 and d[14] < 0.01                     # mouth centre (upper / lower lip) stays
+    assert d[61] > 0.08 and d[291] > 0.08                    # corners move
+    for up_i, lo_i in ((40, 91), (270, 321), (185, 146), (409, 375)):   # same column of upper / lower lip
+        assert abs(d[up_i] - d[lo_i]) < 0.02, (up_i, lo_i, d[up_i], d[lo_i])
+    eyes = [33, 133, 159, 145, 153, 144, 263, 362, 386, 374, 380, 373]  # lids and eye corners (glasses zone)
+    assert d[eyes].max() < 0.003, d[eyes].max()
 
 
 def test_oblique_brow_au1_plus_au4_raises_inner_brow():

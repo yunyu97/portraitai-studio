@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.3
+
+- Rebuilt smile edit. The smile and cheek raise are now one smooth deformation in mouth coordinates
+  instead of separate landmark pulls with every other landmark pinned, which puffed the lips, made the
+  upper lip wavy and bent glasses frames. Upper and lower lip now move together (lip thickness kept),
+  the corners curve up from a still centre, and nothing moves within 0.45 eye-widths of the eyes.
+  On six test portraits at the default strength the mouth corners move further than before
+  (+1.22 vs +0.94 SD of natural variation) and the anatomy check passes on all six.
+
 ## 1.1.2
 
 - Beat-matched mix: the song is first brought to the same loudness as the clips' own sound, so loud

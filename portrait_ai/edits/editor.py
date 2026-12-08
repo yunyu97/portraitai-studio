@@ -148,10 +148,8 @@ class PortraitEditor:
             img = enhance.enhance_eyes(img, masks, r.eyes, eye_openness=openness * 1.5)
         requested = warp.capped_amounts(r.au_amounts(), self.aus)
         report["au_requested"] = {k: round(v, 3) for k, v in requested.items()}
-        D = warp.au_displacements(face, requested)
-        if r.slim > 0:
-            D = D + warp.slim_displacements(face, r.slim)
-        img = warp.warp_image(img, face, D)
+        slim = warp.slim_displacements(face, r.slim) if r.slim > 0 else None
+        img = warp.apply_expression(img, face, requested, slim)
         img = roi.paste(self.rgb, img, self._box)
         if r.bg_blur > 0:
             img = enhance.blur_background(img, self.seg, r.bg_blur)

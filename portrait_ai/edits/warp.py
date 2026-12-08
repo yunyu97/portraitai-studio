@@ -5,7 +5,9 @@ around its INSERTION toward its ORIGIN (the direction it can actually pull).
 Each Action Unit below lists its insertion landmarks, pull direction and size.
 The landmark displacements become a smooth dense field (thin-plate spline),
 with every other landmark and the image border pinned in place, so nothing
-moves except what the muscle would move.
+moves except what the muscle would move. The smile (AU12) and cheek raise (AU6)
+are instead one smooth field in mouth coordinates (smile_displacement): pinning
+hundreds of nearby lip landmarks made those edits ripple and puff the lips.
 
 Amounts are in 'contraction' units, calibrated so +1 moves the muscle's own anatomical
 distance by roughly 1-2.5 SD of natural variation (measured by scripts/edit_eval.py); negative values relax a muscle, but never past
@@ -179,3 +181,87 @@ def capped_amounts(requested: dict[str, float], current: dict[str, tuple[float, 
         level = float(np.mean(current.get(code, (0.0, 0.0))))
         out[code] = float(np.clip(amt, -level, 1.0 - level))
     return out
+
+
+# ------------------------------------------------------------------ smile (AU12 + AU6) as one smooth field
+SMILE_AUS = ("AU12", "AU6")
+
+
+def _smoothstep(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def smile_displacement(face: FaceResult, au12: float, au6: float, X: np.ndarray, Y: np.ndarray):
+    """Forward displacement (dx, dy) at pixel positions X, Y for a smile.
+
+    A smile is modelled as one smooth field in mouth coordinates rather than as separate landmark
+    pulls: every point at the same horizontal position moves together (upper and lower lip alike, so
+    lip thickness is kept), the movement is zero at the mouth's centre and grows toward the corners,
+    which go up and a little outward (zygomaticus major, AU12), fading smoothly toward the nose and
+    the chin. The cheek raise (AU6) lifts the cheeks but is held at zero in a band around the eyes,
+    so eyelids and glasses frames do not move."""
+    P = face.landmarks[:, :2].astype(np.float64)
+    io = face.interocular
+    c = (P[61] + P[291]) / 2
+    ex = P[291] - P[61]
+    hw = np.linalg.norm(ex) / 2
+    ex = ex / (2 * hw + 1e-9)
+    up = P[10] - P[152]
+    up = up - np.dot(up, ex) * ex
+    up = up / (np.linalg.norm(up) + 1e-9)
+    rx, ry = X - c[0], Y - c[1]
+    u = (rx * ex[0] + ry * ex[1]) / hw                       # -1 .. 1 between the corners
+    v = (rx * up[0] + ry * up[1]) / io                       # + above the mouth line
+    a = np.abs(u)
+    s = np.where(a <= 1, a ** 1.5, np.exp(-((a - 1) / 0.55) ** 2))
+    g = (1 - _smoothstep((v - 0.30) / 0.35)) * (1 - _smoothstep((-v - 0.40) / 0.40))
+    lift, widen = au12 * 0.13 * io, au12 * 0.045 * io
+    w = s * g
+    side = np.sign(u)
+    dx = w * (lift * up[0] + widen * side * ex[0])
+    dy = w * (lift * up[1] + widen * side * ex[1])
+    if abs(au6) > 1e-4:
+        for e in (P[468], P[473]):                            # iris centres
+            k = e - 0.85 * io * up                            # mid-cheek, below the eye
+            d2 = ((X - k[0]) ** 2 + (Y - k[1]) ** 2) / (0.45 * io) ** 2
+            ve = ((X - e[0]) * up[0] + (Y - e[1]) * up[1]) / io
+            keep_eye = _smoothstep((-ve - 0.45) / 0.30)       # 0 within 0.45 io below the eye centre
+            off_mid = _smoothstep((a - 0.6) / 0.5)           # not the lips' centre or the nose
+            cw = np.exp(-d2) * keep_eye * off_mid * au6 * 0.075 * io
+            dx += cw * up[0]
+            dy += cw * up[1]
+    return dx, dy
+
+
+def smile_warp(rgb: np.ndarray, face: FaceResult, au12: float, au6: float = 0.0) -> np.ndarray:
+    """Apply a smile (or, with negative amounts, relax one) as a smooth backward warp."""
+    if abs(au12) < 1e-4 and abs(au6) < 1e-4:
+        return rgb.copy()
+    H, W = rgb.shape[:2]
+    P = face.landmarks[:, :2]
+    io = face.interocular
+    x0, y0 = np.maximum(P.min(0) - 0.3 * io, 0).astype(int)
+    x1, y1 = np.minimum(P.max(0) + 0.3 * io, [W - 1, H - 1]).astype(int)
+    X, Y = np.meshgrid(np.arange(x0, x1 + 1, dtype=np.float32), np.arange(y0, y1 + 1, dtype=np.float32))
+    # backward map: find the source of each output pixel (two fixed-point steps of p = q + d(q))
+    sx, sy = X.copy(), Y.copy()
+    for _ in range(2):
+        dx, dy = smile_displacement(face, au12, au6, sx, sy)
+        sx, sy = (X - dx).astype(np.float32), (Y - dy).astype(np.float32)
+    roi = cv2.remap(rgb, sx, sy, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+    out = rgb.copy()
+    out[y0:y1 + 1, x0:x1 + 1] = roi
+    return out
+
+
+def apply_expression(rgb: np.ndarray, face: FaceResult, amounts: dict[str, float],
+                     extra: np.ndarray | None = None) -> np.ndarray:
+    """All expression edits: smile and cheek raise as one smooth field, other muscles as landmark pulls
+    (plus `extra` landmark displacements, e.g. jaw slimming)."""
+    other = {k: v for k, v in amounts.items() if k not in SMILE_AUS}
+    D = au_displacements(face, other)
+    if extra is not None:
+        D = D + extra
+    out = warp_image(rgb, face, D)
+    return smile_warp(out, face, amounts.get("AU12", 0.0), amounts.get("AU6", 0.0))

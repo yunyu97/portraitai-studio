@@ -128,10 +128,8 @@ def edit_video(src: str | Path, out: str | Path, recipe: EditRecipe, max_seconds
                 amounts = dict(zip(codes, map(float, sm)))
             else:
                 amounts = {}
-            D = warp.au_displacements(face_c, amounts)
-            if recipe.slim > 0:
-                D = D + warp.slim_displacements(face_c, recipe.slim)
-            img = roi.paste(rgb, warp.warp_image(img, face_c, D), box)
+            slim = warp.slim_displacements(face_c, recipe.slim) if recipe.slim > 0 else None
+            img = roi.paste(rgb, warp.apply_expression(img, face_c, amounts, slim), box)
             stats["face_frames"] += 1
         else:
             lm_f.reset()
