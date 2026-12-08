@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- Beat-matched mix: no more false "keys may clash" warnings when the clips' sound is mostly percussion
+  (drums have no key); the log says "no clear key (mostly percussion)" instead.
+
 ## 1.1.0
 
 - **Beat-matched music mix** (Video tab, Music › Mix). For clips with their own music, such as a guitar:

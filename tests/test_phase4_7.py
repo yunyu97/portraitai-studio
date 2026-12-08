@@ -364,6 +364,14 @@ def test_keys_compatible():
     assert audio.keys_compatible("A minor", "C major")[0]                    # relative keys
     assert audio.keys_compatible("C major", "G major")[0]                    # neighbours on the circle of fifths
     assert not audio.keys_compatible("A minor", "F# major")[0]
+    sr = 22050                                                               # drums have no key: no clash warning
+    drums = np.zeros(sr * 10, np.float32)
+    rng = np.random.default_rng(0)
+    for k in range(20):
+        i = int(k * 0.5 * sr)
+        drums[i:i + 2000] += rng.standard_normal(2000).astype(np.float32) * np.exp(-np.arange(2000) / 300)
+    info = audio._key_info(drums, _plucks(120, 10, [369.99, 466.16, 277.18, 311.13], sr=sr), sr)
+    assert info["keys_compatible"] and "percussion" in info["keys"][0]
 
 
 def test_timeline_beat_mix_render_has_no_ducking():

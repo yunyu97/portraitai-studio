@@ -397,7 +397,19 @@ def _add_keys(out: dict, base, song, sr):
         out["warnings"].append(out["key_warning"])
 
 
+def harmonic_share(y: np.ndarray, sr: int) -> float:
+    """Share of the energy that is pitched (harmonic) rather than percussive: drums alone score about 0.55,
+    songs and strummed instruments 0.75 or more. Below about 0.65 a musical key means little."""
+    import librosa
+    S = np.abs(librosa.stft(y[: sr * 30]))
+    H, P = librosa.decompose.hpss(S)
+    h, p = float((H ** 2).sum()), float((P ** 2).sum())
+    return h / (h + p + 1e-12)
+
+
 def _key_info(base: np.ndarray, song: np.ndarray, sr: int) -> dict:
+    if harmonic_share(base, sr) < 0.65 or harmonic_share(song, sr) < 0.65:
+        return {"keys": ("no clear key (mostly percussion)", estimate_key(song, sr)[0]), "keys_compatible": True}
     kb, ks = estimate_key(base, sr)[0], estimate_key(song, sr)[0]
     ok, shared = keys_compatible(kb, ks)
     info = {"keys": (kb, ks), "keys_compatible": ok}
