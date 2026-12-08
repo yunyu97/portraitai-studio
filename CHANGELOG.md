@@ -13,7 +13,8 @@
 - More accurate tempo: fitted through all beats instead of the median spacing (120.0 instead of 117.5 BPM on a
   120 BPM test track at 22 kHz).
 - The player no longer says a render includes "AI edits" when no clip used AI.
-- New app icon (clapperboard, music notes and scissors), also used for the app's windows.
+- New app icon (clapperboard, music notes and scissors), also used for the app's windows. The name and
+  logo are © 2026 yunyu97, all rights reserved (noted in the README and Help › About).
 - Tests use the CC0 sample portrait shipped in the repository, so the photo-editing tests run on a fresh clone.
 
 ## 1.0.0

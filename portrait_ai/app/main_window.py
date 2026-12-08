@@ -43,7 +43,8 @@ LibreFace action-unit labels (USC Research License), and FFHQ / FFHQR
 (NVIDIA, CC BY-NC-SA 4.0; Shafaei et al. 2021).</p>
 <p>Face and segmentation models: Google MediaPipe (Apache-2.0). Video and audio: FFmpeg
 (LGPL/GPL), Qt / PySide6 (LGPL), librosa (ISC), ONNX Runtime (MIT).</p>
-<p>Source code and build instructions: <a href="{REPO_URL}">{REPO_URL}</a></p>"""
+<p>Source code and build instructions: <a href="{REPO_URL}">{REPO_URL}</a></p>
+<p>The PortraitAI Studio name and logo © 2026 yunyu97. All rights reserved.</p>"""
 
 
 def to_qimage(rgb: np.ndarray) -> QImage:

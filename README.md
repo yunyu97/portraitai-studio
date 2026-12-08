@@ -153,6 +153,9 @@ docs/           ANATOMY.md, PHASE2-6_RESULTS.md, TIMING.md, DATA.md, APP.md
 
 ## Licences
 
+The PortraitAI Studio name and logo © 2026 yunyu97. All rights reserved; they are not covered by any
+licence for the code or the models.
+
 The perception models are Google MediaPipe (Apache-2.0). The learned decoder is derived
 from LibreFace (USC Research License) and RAVDESS (CC BY-NC-SA 4.0), and the learned retouch
 from FFHQR/FFHQ (non-commercial), so they are for
