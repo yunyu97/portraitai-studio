@@ -1093,7 +1093,16 @@ class VideoTab(QWidget):
 
     def _mix_mode_changed(self, *_):
         beat = self.mix_mode.currentIndex() == 1
+        # in beat-matched mode the song is first brought to the clips' loudness, and the level is relative
+        # to that: start at 0 dB (equally loud) instead of the background-music default of -8 dB
+        if beat and self.music_level.value() == -8:
+            self.music_level.setValue(0)
+        elif not beat and self.music_level.value() == 0 and self.tl.music_mode == "beat_mix":
+            self.music_level.setValue(-8)
+        self.music_level.setToolTip("Beat-matched: relative to the clips' own sound (0 dB = equally loud)."
+                                    if beat else "Background music level.")
         self.tl.music_mode = "beat_mix" if beat else "background"
+        self.tl.music_level_db = self.music_level.value()
         self.tl.stretch_music = self.tempo_mode.currentIndex() == 0
         self.duck.setEnabled(not beat)
         self.tempo_mode.setEnabled(beat)

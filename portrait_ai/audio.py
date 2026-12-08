@@ -299,6 +299,17 @@ def _alignment(base_beats: np.ndarray, song_beats: np.ndarray, shift: float, tol
     return float(np.mean(near <= tol))
 
 
+def _loudness_gain(ref: np.ndarray, y: np.ndarray, sr: int) -> float:
+    """Gain that brings y to the loudness (LUFS) of ref; 1.0 if either is silent."""
+    try:
+        lr, ly = loudness_lufs(ref, sr), loudness_lufs(y, sr)
+    except Exception:
+        return 1.0
+    if not (np.isfinite(lr) and np.isfinite(ly)):
+        return 1.0
+    return float(np.clip(10 ** ((lr - ly) / 20), 0.05, 20.0))
+
+
 def place_song(song: np.ndarray, shift_s: float, n: int, sr: int) -> np.ndarray:
     """The song as heard under the video: skip shift_s seconds of it (negative = start later), length n."""
     s0 = int(round(shift_s * sr))
@@ -378,6 +389,11 @@ def beat_match(base: np.ndarray, song: np.ndarray, sr: int, stretch: bool = True
     shift = best
     auto_shift = shift
     shift = shift - nudge_beats * pb                     # nudge > 0: the song comes later by that many beats
+    # same perceived loudness as the clips' own sound, so a loud clip (street drums) cannot bury the song;
+    # the music-level slider then works relative to this (0 dB = equally loud)
+    gain = _loudness_gain(base, place_song(song, auto_shift, n, sr), sr)
+    song = (song * gain).astype(np.float32)
+    out["level_matched_db"] = round(20 * np.log10(gain), 1)
     out.update(song=place_song(song, shift, n, sr), stretched=song, shift_s=round(shift, 3),
                auto_shift_s=round(auto_shift, 3), beat_s=round(pb, 4), nudge_beats=nudge_beats,
                aligned=round(_alignment(bb, bs, shift), 3))

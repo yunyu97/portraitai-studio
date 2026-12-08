@@ -45,5 +45,5 @@ coll = COLLECT(exe, a.binaries, a.datas, name=NAME)
 if sys.platform == "darwin":
     app = BUNDLE(coll, name=f"{NAME}.app", icon=icon, bundle_identifier="io.github.yunyu97.portraitai",
                  info_plist={"CFBundleName": "PortraitAI Studio", "CFBundleDisplayName": "PortraitAI Studio",
-                             "CFBundleShortVersionString": "1.1.1", "CFBundleVersion": "1.1.1",
+                             "CFBundleShortVersionString": "1.1.2", "CFBundleVersion": "1.1.2",
                              "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "12.0"})

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2
+
+- Beat-matched mix: the song is first brought to the same loudness as the clips' own sound, so loud
+  footage (street drums) no longer buries it. In this mode Music level is relative to the clips
+  (0 dB = equally loud) and starts at 0 dB.
+
 ## 1.1.1
 
 - Beat-matched mix: no more false "keys may clash" warnings when the clips' sound is mostly percussion

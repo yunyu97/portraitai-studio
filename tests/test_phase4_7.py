@@ -348,8 +348,9 @@ def test_beat_match_stretch_and_keep():
     r = audio.beat_match(guitar, _plucks(112, 30, C_MAJOR, start=0.2, seed=2), 22050, stretch=True)
     assert abs(r["rate"] - 120 / 112) < 0.003, r["rate"]                    # tempo matched to 0.3%
     assert _onsets_on_beats(r["song"], true_beats) > 0.85                    # the song's notes land on the beats
-    r = audio.beat_match(guitar, _plucks(120, 30, C_MAJOR, start=0.37, seed=1), 22050, stretch=False)
+    r = audio.beat_match(guitar, 0.1 * _plucks(120, 30, C_MAJOR, start=0.37, seed=1), 22050, stretch=False)
     assert r["rate"] == 1.0 and r["aligned"] > 0.95
+    assert abs(audio.loudness_lufs(r["song"], 22050) - audio.loudness_lufs(guitar, 22050)) < 1.5   # quiet song brought up
     assert _onsets_on_beats(r["song"], true_beats) > 0.9
     r = audio.beat_match(guitar, _plucks(112, 30, C_MAJOR, seed=2), 22050, stretch=False)
     assert any("drift" in w for w in r["warnings"])                          # different tempo kept: warned
@@ -410,6 +411,7 @@ def test_app_mix_controls_and_honest_labels():
     assert v.duck.isEnabled() and not v.tempo_mode.isEnabled()
     v.mix_mode.setCurrentIndex(1)
     assert v.tl.music_mode == "beat_mix" and not v.duck.isEnabled() and v.tempo_mode.isEnabled()
+    assert v.music_level.value() == 0                                         # equally loud by default
     v.tempo_mode.setCurrentIndex(1)
     assert v.tl.stretch_music is False
     assert v.nudge.isEnabled()
