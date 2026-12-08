@@ -83,6 +83,20 @@ def run(image: str | None, report: str | None = None) -> int:
         out = A.normalize(y, sr, -16)
         return f"tempo {tempo:.1f} BPM, {len(beats)} beats, {A.loudness_lufs(out, sr):.1f} LUFS"
 
+    def stems():
+        from .. import audio as A
+        sr = 44100
+        t = np.arange(sr * 4) / sr
+        voice = 0.3 * np.sin(2 * np.pi * 220 * t) * (np.sin(2 * np.pi * 3 * t) > 0)
+        drums = np.zeros_like(t)
+        for k in range(8):
+            i = int(k * 0.5 * sr)
+            drums[i:i + 2000] += np.random.default_rng(k).standard_normal(2000) * np.exp(-np.arange(2000) / 300)
+        mix = np.stack([voice + 0.5 * drums] * 2).astype(np.float32)
+        out = A.separate_stems(mix, sr)
+        assert set(out) >= {"vocals", "drums", "bass", "other"}, list(out)
+        return f"stems: {', '.join(out)} ({out['vocals'].shape[-1] / sr:.1f} s)"
+
     def window():
         from PySide6.QtWidgets import QApplication
         from .main_window import MainWindow
@@ -107,6 +121,9 @@ def run(image: str | None, report: str | None = None) -> int:
         check("photo AI edit", photo)
         check("video AI edit", video)
     check("audio analysis", audio)
+    from .main_window import stems_available
+    if stems_available():                       # full build only (lite builds leave PyTorch out)
+        check("stem separation", stems)
     if image:
         check("app window + video player", window, required=False)
     ok = all(r["ok"] or not r.get("required", True) for r in results)
