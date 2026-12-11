@@ -20,6 +20,7 @@ macOS: the app isn't notarized by Apple yet. If macOS says it can't check it, cl
 
 Linux: the AppImage runs without installing. If it says FUSE is missing, install `libfuse2`
 (`libfuse2t64` on Ubuntu 24.04+, `fuse-libs` on Fedora). `--uninstall` removes the menu entry again.
+Face tracking uses OpenGL ES from your graphics driver (`libgles2`, installed on normal desktops).
 
 The downloads leave out music **stem separation** (it needs PyTorch, which would double their size).
 [BUILD.md](BUILD.md) explains how to run from source or build the full version yourself.
