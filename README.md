@@ -13,9 +13,13 @@ Get the latest build from the [Releases page](https://github.com/yunyu97/portrai
 | Windows 10/11 (64-bit) | `PortraitAIStudio-windows.zip`: unzip, run `PortraitAIStudio.exe` (keep `_internal` next to it) |
 | Mac with Apple Silicon (M1-M4) | `PortraitAIStudio-mac-apple-silicon.zip` |
 | Mac with Intel chip | `PortraitAIStudio-mac-intel.zip` |
+| Linux x86-64 (Ubuntu 22.04, Debian 12, Fedora 36 or newer) | `PortraitAIStudio-linux-x86_64.AppImage`: `chmod +x` it and run it; add `--install` to put it in your app menu |
 
 macOS: the app isn't notarized by Apple yet. If macOS says it can't check it, click **OK**, then open
 **System Settings › Privacy & Security** and click **Open Anyway**.
+
+Linux: the AppImage runs without installing. If it says FUSE is missing, install `libfuse2`
+(`libfuse2t64` on Ubuntu 24.04+, `fuse-libs` on Fedora). `--uninstall` removes the menu entry again.
 
 The downloads leave out music **stem separation** (it needs PyTorch, which would double their size).
 [BUILD.md](BUILD.md) explains how to run from source or build the full version yourself.

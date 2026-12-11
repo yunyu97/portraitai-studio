@@ -1,0 +1,24 @@
+#!/bin/sh
+# AppImage entry point for PortraitAI Studio.
+#   PortraitAIStudio-linux-x86_64.AppImage [--install | --uninstall]
+HERE="$(dirname "$(readlink -f "$0")")"
+export LD_LIBRARY_PATH="$HERE/usr/lib/extra${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+DESKTOP="$DATA/applications/portraitai-studio.desktop"
+ICON="$DATA/icons/hicolor/256x256/apps/portraitai-studio.png"
+case "$1" in
+  --install)
+    if [ -z "$APPIMAGE" ]; then echo "Run --install from the AppImage file." >&2; exit 1; fi
+    mkdir -p "$(dirname "$DESKTOP")" "$(dirname "$ICON")"
+    cp "$HERE/portraitai-studio.png" "$ICON"
+    sed "s|^Exec=.*|Exec=\"$APPIMAGE\"|" "$HERE/portraitai-studio.desktop" > "$DESKTOP"
+    chmod +x "$DESKTOP"
+    command -v update-desktop-database >/dev/null && update-desktop-database "$DATA/applications" >/dev/null 2>&1
+    echo "PortraitAI Studio is now in your app menu. Keep the AppImage where it is: $APPIMAGE"
+    exit 0 ;;
+  --uninstall)
+    rm -f "$DESKTOP" "$ICON"
+    echo "Removed the menu entry. Delete the AppImage file to remove the app itself."
+    exit 0 ;;
+esac
+exec "$HERE/usr/lib/portraitai-studio/PortraitAIStudio" "$@"

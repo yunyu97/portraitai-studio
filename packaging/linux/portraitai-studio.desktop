@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PortraitAI Studio
+GenericName=Photo and Video Editor
+Comment=Anatomy-aware photo and video editor with the AI built in, running on your computer
+Exec=portraitai-studio
+Icon=portraitai-studio
+Categories=Graphics;Photography;AudioVideo;Video;
+Terminal=false
+StartupWMClass=PortraitAIStudio
