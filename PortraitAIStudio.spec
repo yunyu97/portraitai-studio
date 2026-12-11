@@ -23,6 +23,11 @@ datas += collect_data_files("imageio_ffmpeg", include_py_files=False)   # bundle
 binaries = collect_dynamic_libs("imageio_ffmpeg") + collect_dynamic_libs("onnxruntime")
 
 hidden = ["PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets", "soundfile", "pyloudnorm", "noisereduce"]
+if sys.platform.startswith("linux"):
+    # MediaPipe's tasks load their native library (mediapipe/tasks/c/libmediapipe.so) through
+    # importlib.resources; on Linux it is a .so that collect_data_files skips
+    binaries += collect_dynamic_libs("mediapipe")
+    hidden += ["mediapipe.tasks.c"] + collect_submodules("mediapipe.tasks.c")
 hidden += [m for m in collect_submodules("portrait_ai")          # app code, minus training/analysis-only parts
            if not any(x in m for x in ("teacher", "viz", "analyze", "__main__"))]
 excludes = ["tkinter", "IPython", "jupyter", "notebook", "pytest", "openvino", "gdown",
