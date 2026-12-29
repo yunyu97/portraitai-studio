@@ -2,6 +2,7 @@
 # self-test on each, and publishes a GitHub Release when a version tag is pushed:
 #   git tag v1.0.0 && git push origin v1.0.0
 # Can also be run by hand from the Actions tab (builds and tests only, no release).
+# The Windows installer is tested by upgrading from an "older" version, unattended and click by click.
 name: Build and release
 
 on:
@@ -13,13 +14,94 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-app.txt
+      - name: Install
+        run: python -m pip install -r requirements-app.txt "pyinstaller>=6.3"
+      - name: Download MediaPipe models
+        run: python scripts/download_models.py
+      - name: Build
+        run: python -m PyInstaller --noconfirm --clean PortraitAIStudio.spec
+      - name: Self-test the built app
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/PortraitAIStudio/PortraitAIStudio.exe `
+               -ArgumentList '--selftest','test_media/sample_portrait.jpg','--report','selftest.json' -Wait -PassThru
+          Get-Content selftest.json
+          exit $p.ExitCode
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest-windows
+          path: selftest.json
+      - name: Installer, and an "older version" to test the upgrade with
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $v = python -c "import portrait_ai; print(portrait_ai.__version__)"
+          if ("${{ github.ref }}" -like 'refs/tags/*' -and "${{ github.ref_name }}" -ne "v$v") { throw "tag is not v$v" }
+          & $iscc /Q "/DAppVersion=$v" packaging\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "installer failed" }
+          & $iscc /Q /DAppVersion=0.9.0 /DFast /Oold packaging\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "installer failed" }
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/PortraitAIStudio -DestinationPath PortraitAIStudio-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PortraitAIStudio-windows-setup
+          path: installer/PortraitAIStudio-windows-setup.exe
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PortraitAIStudio-windows.zip
+          path: PortraitAIStudio-windows.zip
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: older-version-for-test
+          path: old/PortraitAIStudio-windows-setup.exe
+          compression-level: 0
+          retention-days: 1
+
+  installer-test:
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [silent, visible]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: PortraitAIStudio-windows-setup, path: new}
+      - uses: actions/download-artifact@v4
+        with: {name: older-version-for-test, path: old}
+      - name: Upgrade from the older version (${{ matrix.case }})
+        shell: pwsh
+        run: packaging\test_upgrade.ps1 -Case ${{ matrix.case }} -Old "$PWD\old\PortraitAIStudio-windows-setup.exe" -New "$PWD\new\PortraitAIStudio-windows-setup.exe" -Shots "$PWD\shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-screenshots-${{ matrix.case }}
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 7
+
+  mac:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            artifact: PortraitAIStudio-windows.zip
           - os: macos-15            # Apple Silicon (M1-M4)
             artifact: PortraitAIStudio-mac-apple-silicon.zip
           - os: macos-15-intel      # Intel Macs
@@ -31,7 +113,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install (Intel Mac pins the last versions that support it)
-        shell: bash
         run: |
           python -m pip install --upgrade pip
           if [ "${{ matrix.os }}" = "macos-15-intel" ]; then C="-c packaging/intel-mac-constraints.txt"; fi
@@ -40,16 +121,7 @@ jobs:
         run: python scripts/download_models.py
       - name: Build
         run: python -m PyInstaller --noconfirm --clean PortraitAIStudio.spec
-      - name: Self-test the built app (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $p = Start-Process -FilePath dist/PortraitAIStudio/PortraitAIStudio.exe `
-               -ArgumentList '--selftest','test_media/sample_portrait.jpg','--report','selftest.json' -Wait -PassThru
-          Get-Content selftest.json
-          exit $p.ExitCode
-      - name: Self-test the built app (macOS)
-        if: runner.os == 'macOS'
+      - name: Self-test the built app
         run: |
           dist/PortraitAIStudio.app/Contents/MacOS/PortraitAIStudio --selftest test_media/sample_portrait.jpg --report selftest.json
       - uses: actions/upload-artifact@v4
@@ -57,12 +129,7 @@ jobs:
         with:
           name: selftest-${{ matrix.os }}
           path: selftest.json
-      - name: Zip (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: Compress-Archive -Path dist/PortraitAIStudio -DestinationPath ${{ matrix.artifact }}
-      - name: Zip (macOS, keeps symlinks and permissions)
-        if: runner.os == 'macOS'
+      - name: Zip (keeps symlinks and permissions)
         run: ditto -c -k --keepParent dist/PortraitAIStudio.app ${{ matrix.artifact }}
       - uses: actions/upload-artifact@v4
         with:
@@ -71,7 +138,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    needs: [windows, installer-test, mac]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -82,11 +149,15 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           name: PortraitAI Studio ${{ github.ref_name }}
-          files: out/*.zip
+          files: |
+            out/*.exe
+            out/*.zip
           body: |
             A local, anatomy-aware photo and video editor with the AI built in. Everything runs on your computer.
 
-            **Windows:** unzip `PortraitAIStudio-windows.zip` and run `PortraitAIStudio.exe` (keep the `_internal` folder next to it).
+            **Windows:** run `PortraitAIStudio-windows-setup.exe`. If an older version is installed, it is uninstalled first and you
+            see each step; your photos, videos and projects are kept. The installer isn't code-signed: if SmartScreen appears,
+            click **More info**, then **Run anyway**. Prefer not to install? Unzip `PortraitAIStudio-windows.zip` instead.
             **macOS:** `PortraitAIStudio-mac-apple-silicon.zip` (M1–M4) or `PortraitAIStudio-mac-intel.zip`. Unzip and open the app.
             The app isn't notarized by Apple yet: if macOS says it can't check it, click **OK**, then go to
             **System Settings › Privacy & Security** and click **Open Anyway**.

@@ -96,5 +96,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${{ inputs.tag }}"; [ -z "$tag" ] && tag="${{ github.ref_name }}"
-          for i in 1 2 3 4 5 6 7 8 9 10; do gh release view "$tag" >/dev/null 2>&1 && break; sleep 60; done
+          for i in $(seq 1 75); do gh release view "$tag" >/dev/null 2>&1 && break; sleep 60; done
           gh release upload "$tag" *.AppImage --clobber

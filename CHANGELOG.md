@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.4
+
+- Windows installer (`PortraitAIStudio-windows-setup.exe`): Start menu entry, optional desktop shortcut,
+  no administrator rights needed. Installing a newer version uninstalls the older one first and shows each
+  step. It asks you to save if the app is open, and offers to delete unzipped copies of earlier versions.
+  Photos, videos and projects are kept.
+
 ## 1.1.3
 
 - Rebuilt smile edit. The smile and cheek raise are now one smooth deformation in mouth coordinates

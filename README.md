@@ -10,10 +10,15 @@ Get the latest build from the [Releases page](https://github.com/yunyu97/portrai
 
 | Platform | File |
 |---|---|
-| Windows 10/11 (64-bit) | `PortraitAIStudio-windows.zip`: unzip, run `PortraitAIStudio.exe` (keep `_internal` next to it) |
+| Windows 10/11 (64-bit) | `PortraitAIStudio-windows-setup.exe`: installer (recommended) |
+| Windows, without installing | `PortraitAIStudio-windows.zip`: unzip, run `PortraitAIStudio.exe` (keep `_internal` next to it) |
 | Mac with Apple Silicon (M1-M4) | `PortraitAIStudio-mac-apple-silicon.zip` |
 | Mac with Intel chip | `PortraitAIStudio-mac-intel.zip` |
 | Linux x86-64 (Ubuntu 22.04, Debian 12, Fedora 36 or newer) | `PortraitAIStudio-linux-x86_64.AppImage`: `chmod +x` it and run it; add `--install` to put it in your app menu |
+
+Windows: the installer needs no administrator rights. To update, run the newer installer: it uninstalls the
+older version first, shows each step, and keeps your photos, videos and projects. The installer isn't
+code-signed, so if SmartScreen appears, click **More info**, then **Run anyway**.
 
 macOS: the app isn't notarized by Apple yet. If macOS says it can't check it, click **OK**, then open
 **System Settings › Privacy & Security** and click **Open Anyway**.

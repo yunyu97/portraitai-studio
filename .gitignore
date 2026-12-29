@@ -4,6 +4,7 @@ __pycache__/
 .Rhistory
 build/
 dist/
+installer/
 output/
 data/
 # models: downloaded ones are fetched by scripts/download_models.py; the small trained ones are committed

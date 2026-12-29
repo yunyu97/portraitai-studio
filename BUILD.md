@@ -82,6 +82,17 @@ macOS/Linux: `PORTRAITAI_FULL=1 .venv/bin/python -m PyInstaller --noconfirm --cl
 The result is `dist/PortraitAIStudio/PortraitAIStudio.exe` (Windows; keep the `_internal` folder next
 to it) or `dist/PortraitAIStudio.app` (macOS). The full build is about 1.5 GB.
 
+### Windows installer (optional)
+
+With [Inno Setup 6](https://jrsoftware.org/isinfo.php) installed, after the build above (lite or full):
+
+```powershell
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.1.4 packaging\installer.iss
+```
+
+This writes `installer\PortraitAIStudio-windows-setup.exe`. `packaging/test_upgrade.ps1` is the check the
+GitHub workflow runs on it (older version uninstalled, user files kept).
+
 ## 6. Check the build
 
 The app has a built-in self-test that runs the real pipelines (models, photo and video AI, audio,
@@ -95,7 +106,7 @@ macOS: `dist/PortraitAIStudio.app/Contents/MacOS/PortraitAIStudio --selftest tes
 
 Exit code 0 means every required check passed. The GitHub workflow (`.github/workflows/release.yml`)
 does steps 2–6 on Windows, Apple Silicon and Intel Macs whenever a `v*` tag is pushed, and attaches
-the zips to a release.
+the installer and the zips to a release.
 
 ## Training the models yourself
 
